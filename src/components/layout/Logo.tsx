@@ -1,8 +1,12 @@
+export function LogoMark({ className = 'h-8 w-8' }: { className?: string }) {
+  return <img src="/logo.png" alt="Cikka" className={`${className} object-contain select-none`} draggable={false} />
+}
+
 export function Logo({ compact = false }: { compact?: boolean }) {
   return (
     <div className="flex items-center gap-2.5">
-      <div className="h-8 w-8 rounded-[9px] bg-brand grid place-items-center shadow-[0_2px_8px_rgba(124,58,237,.35)]">
-        <svg viewBox="0 0 32 32" className="h-5 w-5" aria-hidden><path d="M21 11.5a7 7 0 1 0 0 9" stroke="#fff" strokeWidth="3.4" fill="none" strokeLinecap="round" /></svg>
+      <div className="h-9 w-9 rounded-[10px] bg-white border border-line grid place-items-center shadow-[0_2px_8px_rgba(124,58,237,.18)]">
+        <LogoMark className="h-6 w-6" />
       </div>
       {!compact && (
         <div className="leading-tight">

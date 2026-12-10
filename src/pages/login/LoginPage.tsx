@@ -2,8 +2,9 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { z } from 'zod'
 import QRCode from 'qrcode'
-import { ArrowLeft, BadgeCheck, Copy, Eye, EyeOff, Info, Loader2 } from 'lucide-react'
+import { ArrowLeft, Copy, Eye, EyeOff, Info, Loader2 } from 'lucide-react'
 import { Ticket } from './Ticket'
+import { LogoMark } from '../../components/layout/Logo'
 import { OtpInput } from '../../components/OtpInput'
 import { authApi } from '../../api/endpoints'
 import { ApiError } from '../../api/errors'
@@ -101,7 +102,7 @@ export function LoginPage() {
 
         <div className="flex flex-col justify-center px-14 py-12">
           <div className="max-w-[360px] w-full mx-auto text-center">
-            <BadgeCheck className="h-12 w-12 mx-auto text-brand" strokeWidth={1.6} />
+            <LogoMark className="h-14 w-14 mx-auto drop-shadow-[0_6px_14px_rgba(124,58,237,.25)]" />
             {step.kind === 'creds' && (
               <>
                 <h1 className="mt-4 text-[22px] font-semibold tracking-[-0.02em] text-brand">Sign in to Cikka KYC</h1>

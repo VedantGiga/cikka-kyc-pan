@@ -187,7 +187,7 @@ export function Ticket() {
           style={{ WebkitMask: notch, mask: notch }}>
           <div className="px-5 pt-8 pb-4 flex items-start justify-between">
             <div>
-              <div className="text-[26px] font-bold tracking-[-0.04em] leading-none">Cikka</div>
+              <div className="flex items-center gap-1.5"><img src="/logo.png" alt="" draggable={false} className="h-7 w-7 object-contain pointer-events-none" /><div className="text-[26px] font-bold tracking-[-0.04em] leading-none">Cikka</div></div>
               <div className="mt-2 inline-block rounded-full border border-ink px-2.5 py-0.5 text-[11px]">KYC Operations</div>
             </div>
             <div className="grid grid-cols-2 gap-1">
