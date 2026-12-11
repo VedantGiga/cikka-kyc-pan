@@ -3,8 +3,8 @@ export type PortalUser = {
   id: string; email: string; name: string; role: Role
   isActive?: boolean; lastLoginAt?: string | null; totpEnabled?: boolean
 }
-export type SubmissionStatus = 'PENDING_REVIEW' | 'REVIEWED' | 'EXPORTED' | 'VERIFIED' | 'ACTION_REQUIRED' | 'REJECTED'
-export const SUBMISSION_STATUSES: SubmissionStatus[] = ['PENDING_REVIEW', 'REVIEWED', 'EXPORTED', 'VERIFIED', 'ACTION_REQUIRED', 'REJECTED']
+export type SubmissionStatus = 'NAME_PENDING' | 'PENDING_REVIEW' | 'REVIEWED' | 'EXPORTED' | 'VERIFIED' | 'ACTION_REQUIRED' | 'REJECTED'
+export const SUBMISSION_STATUSES: SubmissionStatus[] = ['NAME_PENDING', 'PENDING_REVIEW', 'REVIEWED', 'EXPORTED', 'VERIFIED', 'ACTION_REQUIRED', 'REJECTED']
 export type TracesResult = 'VALID' | 'INVALID' | 'INOPERATIVE' | 'NAME_MISMATCH' | 'DOB_MISMATCH' | 'UNKNOWN' | null
 export type Submission = {
   id: string; userId: string; batchId: string; attempt: number
@@ -17,7 +17,7 @@ export type Submission = {
 }
 export type BatchStatus = 'OPEN' | 'CLOSED' | 'EXPORTED' | 'RECONCILED'
 export type BatchCounts = {
-  total: number; pendingReview: number; reviewed: number; exported: number
+  total: number; pendingReview: number; namePending?: number; reviewed: number; exported: number
   verified: number; actionRequired: number; rejected: number; flagged: number
 }
 export type Batch = {
@@ -43,7 +43,7 @@ export type LoginResponse =
   | { step: 'totp_setup'; challengeToken: string; otpauthUrl: string; secret: string }
 
 export type Stats = {
-  totals: { pendingReview: number; exported: number; verified: number; actionRequired: number; rejected: number; bonusCredited: number; flagged: number }
+  totals: { pendingReview: number; namePending?: number; exported: number; verified: number; actionRequired: number; rejected: number; bonusCredited: number; flagged: number }
   deltas: { pendingReview: number; exported: number; verified: number; actionRequired: number }
   series: { date: string; submissions: number; verified: number }[]
   statusSplit: { status: SubmissionStatus; count: number }[]

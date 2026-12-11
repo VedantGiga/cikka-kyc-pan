@@ -2,6 +2,7 @@ import type { BatchStatus, SubmissionStatus, TracesResult } from '../../api/type
 import { cn } from '../../lib/cn'
 
 const SUB: Record<SubmissionStatus, [string, string]> = {
+  NAME_PENDING: ['Waiting for name', 'bg-zinc-100 text-zinc-600 ring-zinc-200'],
   PENDING_REVIEW: ['Pending review', 'bg-amber-50 text-amber-700 ring-amber-200/70'],
   REVIEWED: ['Reviewed', 'bg-sky-50 text-sky-700 ring-sky-200/70'],
   EXPORTED: ['Exported', 'bg-brand-tint text-brand-700 ring-brand-200'],
@@ -17,7 +18,7 @@ const BATCH: Record<BatchStatus, [string, string]> = {
 }
 export const STATUS_LABEL = Object.fromEntries(Object.entries(SUB).map(([k, v]) => [k, v[0]])) as Record<SubmissionStatus, string>
 export const STATUS_COLOR: Record<SubmissionStatus, string> = {
-  PENDING_REVIEW: '#F59E0B', REVIEWED: '#0EA5E9', EXPORTED: '#7C3AED', VERIFIED: '#10B981', ACTION_REQUIRED: '#F97316', REJECTED: '#EF4444',
+  NAME_PENDING: '#A1A1AA', PENDING_REVIEW: '#F59E0B', REVIEWED: '#0EA5E9', EXPORTED: '#7C3AED', VERIFIED: '#10B981', ACTION_REQUIRED: '#F97316', REJECTED: '#EF4444',
 }
 
 export function StatusPill({ status }: { status: SubmissionStatus }) {

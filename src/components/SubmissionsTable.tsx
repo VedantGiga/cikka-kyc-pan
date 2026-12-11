@@ -159,7 +159,7 @@ export function SubmissionsTable({ fixed = {}, showFilters = true, initialQ = ''
                       </td>
                     )}
                     <td className="td">
-                      <div className="font-medium flex items-center gap-1.5">{s.fullName}{s.riskFlag && <ShieldAlert className="h-3.5 w-3.5 text-orange-500" aria-label="Risk flagged" />}{s.attempt > 1 && <span className="chip bg-zinc-100 text-ink-soft !px-1.5">#{s.attempt}</span>}</div>
+                      <div className="font-medium flex items-center gap-1.5">{s.fullName || <span className="text-ink-muted font-normal">Waiting for name</span>}{s.riskFlag && <ShieldAlert className="h-3.5 w-3.5 text-orange-500" aria-label="Risk flagged" />}{s.attempt > 1 && <span className="chip bg-zinc-100 text-ink-soft !px-1.5">#{s.attempt}</span>}</div>
                       <div className="text-[11px] text-ink-muted font-mono">{s.id}</div>
                     </td>
                     <td className="td font-mono tracking-[0.06em]">{s.panMasked}</td>

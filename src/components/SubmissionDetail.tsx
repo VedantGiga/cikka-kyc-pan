@@ -141,7 +141,7 @@ export function SubmissionDetail({ id, onClose }: { id: string | null; onClose: 
   )
 
   return (
-    <SlideOver open={!!id} onClose={onClose} title={s ? s.fullName : 'Submission'} footer={footer}>
+    <SlideOver open={!!id} onClose={onClose} title={s ? (s.fullName || 'Waiting for name') : 'Submission'} footer={footer}>
       {q.isLoading && <div className="p-6 space-y-3">{Array.from({ length: 9 }).map((_, i) => <Skeleton key={i} className="h-5" />)}</div>}
       {q.isError && <ErrorState error={q.error} onRetry={() => q.refetch()} />}
       {s && (
@@ -156,13 +156,13 @@ export function SubmissionDetail({ id, onClose }: { id: string | null; onClose: 
           {s.riskReasons.length > 0 && (
             <div className="rounded-xl bg-orange-50/70 border border-orange-100 p-3">
               <div className="text-[12px] font-medium text-orange-800 flex items-center gap-1.5"><AlertTriangle className="h-3.5 w-3.5" />Risk reasons</div>
-              <div className="flex flex-wrap gap-1.5 mt-2">{s.riskReasons.map((r) => <span key={r} className="chip bg-white text-orange-800 ring-1 ring-inset ring-orange-200">{r}</span>)}</div>
+              <div className="flex flex-wrap gap-1.5 mt-2">{s.riskReasons.map((r) => <span key={r} className="chip bg-white text-orange-800 ring-1 ring-inset ring-orange-200">{r === 'NAME_INITIAL_MISMATCH' ? 'Surname initial ≠ PAN 5th letter' : r}</span>)}</div>
             </div>
           )}
 
           <section>
             <h3 className="text-[12px] font-semibold uppercase tracking-[0.06em] text-ink-muted mb-1">Identity</h3>
-            <Row label="Name">{s.fullName}</Row>
+            <Row label="Name">{s.fullName || <span className="text-ink-muted">Waiting for name from the card fetch</span>}</Row>
             <Row label="Date of birth"><span className="tabular-nums">{s.dob}</span></Row>
             <Row label="PAN"><PanReveal id={s.id} masked={s.panMasked} /></Row>
             <Row label="Phone"><span className="font-mono">{s.phoneMasked ?? '—'}</span></Row>
