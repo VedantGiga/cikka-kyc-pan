@@ -46,14 +46,27 @@ function rawFetch(path: string, opts: { method?: string; body?: BodyInit; json?:
   })
 }
 
+/** Some servers/proxies send `error` as an object ({ code, message }) — always end up with text. */
+function errorText(raw: unknown): string | undefined {
+  if (!raw) return undefined
+  if (typeof raw === 'string') return raw
+  if (typeof raw === 'object') {
+    const o = raw as { message?: unknown; code?: unknown }
+    if (typeof o.message === 'string' && o.message) return o.message
+    if (typeof o.code === 'string' && o.code) return o.code
+  }
+  return undefined
+}
+
 async function toError(res: Response): Promise<ApiError> {
   let msg = `Request failed (${res.status})`
   let code: string | undefined
   let retry: number | undefined
   try {
-    const data = (await res.json()) as { error?: string; code?: string; retryAfterSeconds?: number }
-    if (data?.error) msg = data.error
-    code = data?.code
+    const data = (await res.json()) as { error?: unknown; message?: unknown; code?: string; retryAfterSeconds?: number }
+    const text = errorText(data?.error) || errorText(data?.message)
+    if (text) msg = text
+    code = typeof data?.code === 'string' ? data.code : (data?.error as { code?: string } | undefined)?.code
     retry = data?.retryAfterSeconds
   } catch { /* non-JSON */ }
   if (retry === undefined) {
@@ -130,8 +143,8 @@ export function uploadForm<T>(path: string, form: FormData, onProgress?: (pct: n
     let data: unknown
     try { data = r.body ? JSON.parse(r.body) : undefined } catch { data = undefined }
     if (r.status < 200 || r.status >= 300) {
-      const d = data as { error?: string; code?: string } | undefined
-      throw new ApiError(r.status, d?.error || `Upload failed (${r.status})`, d?.code)
+      const d = data as { error?: unknown; code?: string } | undefined
+      throw new ApiError(r.status, errorText(d?.error) || `Upload failed (${r.status})`, d?.code)
     }
     return data as T
   })()
