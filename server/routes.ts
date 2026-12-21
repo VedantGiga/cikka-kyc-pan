@@ -1,8 +1,9 @@
 import { Router, Request, Response, NextFunction } from "express";
 import crypto from "node:crypto";
-import { prisma } from "./db.js";
+import { prisma, sql } from "./db.js";
 import * as svc from "./outreach.service.js";
 import * as scraper from "./scraper.service.js";
+import * as research from "./research.service.js";
 
 const asyncHandler = (fn: (req: Request, res: Response, next: NextFunction) => Promise<unknown>) =>
   (req: Request, res: Response, next: NextFunction) => { Promise.resolve(fn(req, res, next)).catch(next); };
@@ -86,21 +87,83 @@ outreachAdmin.post("/scrape", asyncHandler(async (req, res) => {
 outreachAdmin.get("/scrape-logs", asyncHandler(async (_req, res) => { res.json({ items: await scraper.recentScrapeLogs() }); }));
 
 outreachAdmin.get("/overview", asyncHandler(async (_req, res) => {
-  const [brands, contacts, senders, flags] = await Promise.all([
+  const [brands, contacts, senders, flags, founders, kinds, pending, niches] = await Promise.all([
     prisma.outreachBrand.groupBy({ by: ["status"], _count: true }),
     prisma.outreachContact.groupBy({ by: ["status"], _count: true }),
     svc.senderStats(),
     svc.getFlags(),
+    prisma.outreachFounder.count(),
+    prisma.outreachContact.groupBy({ by: ["kind"], where: { founderId: { not: null }, kind: "PUBLISHED" } }),
+    prisma.outreachBrand.count({ where: { researchedAt: null, status: { in: ["ENRICHED", "NO_CONTACT", "EMAILED", "APPROVED"] } } }),
+    prisma.outreachBrand.groupBy({ by: ["niche"], _count: true }),
   ]);
-  res.json({ brands, contacts, senders, flags });
+  res.json({ brands, niches, contacts, senders, flags, founders: { total: founders, withEmail: kinds.length, pendingResearch: pending } });
 }));
 
 outreachAdmin.get("/brands", asyncHandler(async (req, res) => {
-  const { niche, status } = req.query as Record<string, string | undefined>;
-  const items = await prisma.outreachBrand.findMany({
-    where: { ...(niche ? { niche } : {}), ...(status ? { status } : {}) },
-    include: { contacts: { orderBy: { score: "desc" } } },
-    orderBy: { createdAt: "desc" }, take: 1000,
+  const qs = req.query as Record<string, string | undefined>;
+  const page = Math.max(1, Number(qs.page) || 1);
+  const pageSize = Math.min(100, Math.max(5, Number(qs.pageSize) || 25));
+  const base: string[] = [];
+  const params: unknown[] = [];
+  const ph = (v: unknown) => { params.push(v); return `$${params.length}`; };
+  if (qs.niche) base.push(`b."niche" = ${ph(qs.niche)}`);
+  const term = (qs.q || "").trim().replace(/[%_\\]/g, "");
+  if (term) {
+    const p = ph(`%${term}%`);
+    base.push(`(b."name" ILIKE ${p} OR b."domain" ILIKE ${p} OR EXISTS (SELECT 1 FROM outreach_contacts c WHERE c."brandId"=b."id" AND (c."email" ILIKE ${p} OR c."name" ILIKE ${p})) OR EXISTS (SELECT 1 FROM outreach_founders f WHERE f."brandId"=b."id" AND f."name" ILIKE ${p}))`);
+  }
+  const hasC = `EXISTS (SELECT 1 FROM outreach_contacts c WHERE c."brandId"=b."id")`;
+  const hasF = `EXISTS (SELECT 1 FROM outreach_founders f WHERE f."brandId"=b."id")`;
+  if (qs.contact === "yes") base.push(hasC);
+  if (qs.contact === "no") base.push(`NOT ${hasC}`);
+  if (qs.founder === "yes") base.push(hasF);
+  if (qs.founder === "no") base.push(`NOT ${hasF}`);
+  const roles: Record<string, string> = {
+    founder: `c."role" IN ('FOUNDER','COFOUNDER','CEO')`, partnerships: `c."role" = 'PARTNERSHIPS'`,
+    marketing: `c."role" = 'MARKETING'`, decision: `c."score" >= 60`,
+  };
+  if (qs.quality && roles[qs.quality]) base.push(`EXISTS (SELECT 1 FROM outreach_contacts c WHERE c."brandId"=b."id" AND ${roles[qs.quality]})`);
+  const wh = (extra: string[]) => (base.length + extra.length ? `WHERE ${[...base, ...extra].join(" AND ")}` : "");
+  const sp = [...params];
+  const statusCond = qs.status ? [`b."status" = $${sp.push(qs.status)}`] : [];
+  const order: Record<string, string> = {
+    newest: `b."createdAt" DESC`, oldest: `b."createdAt" ASC`, name: `LOWER(b."name") ASC`,
+    best: `COALESCE((SELECT MAX(c."score") FROM outreach_contacts c WHERE c."brandId"=b."id"),0) DESC, b."createdAt" DESC`,
+  };
+  const orderBy = order[qs.sort || ""] || order.newest;
+  const [rows, count, facets] = await Promise.all([
+    sql(`SELECT b."id" FROM outreach_brands b ${wh(statusCond)} ORDER BY ${orderBy} LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`, sp),
+    sql(`SELECT COUNT(*)::int AS n FROM outreach_brands b ${wh(statusCond)}`, sp),
+    sql(`SELECT b."status", COUNT(*)::int AS n FROM outreach_brands b ${wh([])} GROUP BY b."status"`, params),
+  ]);
+  const ids: string[] = rows.rows.map((r: any) => r.id);
+  const found: any[] = ids.length ? await prisma.outreachBrand.findMany({
+    where: { id: { in: ids } },
+    include: { contacts: { where: { kind: "PUBLISHED" }, orderBy: { score: "desc" } }, founders: { orderBy: { confidence: "desc" } } },
+  }) : [];
+  const items = ids.map((id) => found.find((b) => b.id === id)).filter(Boolean);
+  res.json({ items, total: count.rows[0].n, page, pageSize, facets: Object.fromEntries(facets.rows.map((r: any) => [r.status, r.n])) });
+}));
+
+// Founder research (site pages, Wikidata, news, email patterns). Time-boxed so it fits a serverless request.
+outreachAdmin.post("/research", asyncHandler(async (req, res) => {
+  const id = req.body?.brandId as string | undefined;
+  if (id) { res.json({ results: [await research.researchBrand(id, 25_000)] }); return; }
+  res.json({ results: await research.researchPending(Math.min(Number(req.body?.limit) || 12, 30), 45_000) });
+}));
+
+// Founders found so far, with their email candidates. Filtered in JS (a few thousand rows at most).
+outreachAdmin.get("/founders", asyncHandler(async (req, res) => {
+  const { niche, kind, q, withEmail } = req.query as Record<string, string | undefined>;
+  const rows = await prisma.outreachFounder.findMany({ include: { brand: true, contacts: { where: { kind: "PUBLISHED" } } }, orderBy: { confidence: "desc" }, take: 2000 });
+  const needle = (q || "").toLowerCase();
+  const items = rows.filter((f: any) => {
+    if (niche && f.brand?.niche !== niche) return false;
+    if (kind && !f.contacts.some((c: any) => c.kind === kind)) return false;
+    if (withEmail === "1" && !f.contacts.length) return false;
+    if (needle && !`${f.name} ${f.brand?.name} ${f.brand?.domain}`.toLowerCase().includes(needle)) return false;
+    return true;
   });
   res.json({ items });
 }));
@@ -133,6 +196,20 @@ outreachAdmin.post("/send-now", asyncHandler(async (req, res) => {
   const ids = Array.isArray(req.body?.contactIds) ? req.body.contactIds.filter((x: unknown) => typeof x === "string") : [];
   if (!ids.length) { res.status(400).json({ error: "Select at least one contact" }); return; }
   res.json(await svc.sendNow(ids));
+}));
+
+// Bulk send by contact type. dryRun only counts; otherwise sends one chunk (<=25) and reports what is left.
+outreachAdmin.post("/send-bulk", asyncHandler(async (req, res) => {
+  const groups: string[] = Array.isArray(req.body?.groups) ? req.body.groups.filter((g: unknown) => typeof g === "string") : [];
+  const niche = typeof req.body?.niche === "string" && req.body.niche ? req.body.niche : undefined;
+  const ids = await svc.bulkCandidates(groups, niche);
+  const capacity = (await svc.senderStats()).reduce((a, s) => a + s.remaining, 0);
+  if (req.body?.dryRun) { res.json({ matched: ids.length, capacity }); return; }
+  const want = Math.min(Number(req.body?.limit) || 25, 25, capacity);
+  if (want <= 0) { res.json({ matched: ids.length, capacity, sent: 0, failed: 0, reason: capacity <= 0 ? "Daily sending limit reached. Sending resumes tomorrow." : undefined }); return; }
+  const out = await svc.sendNow(ids.slice(0, want));
+  const sent = out.results.filter((r) => r.ok).length;
+  res.json({ matched: ids.length - sent, capacity: capacity - sent, sent, failed: out.results.length - sent, reason: out.reason, errors: out.results.filter((r) => !r.ok).slice(0, 3).map((r) => `${r.email}: ${r.error}`) });
 }));
 
 outreachAdmin.post("/send-batch", asyncHandler(async (req, res) => {

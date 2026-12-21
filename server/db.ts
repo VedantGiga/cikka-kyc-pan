@@ -32,6 +32,7 @@ interface Opts { where?: Where; orderBy?: Record<string, "asc" | "desc"> | Recor
 const TABLES: Record<string, string> = {
   outreachBrand: "outreach_brands",
   outreachContact: "outreach_contacts",
+  outreachFounder: "outreach_founders",
   outreachEmail: "outreach_emails",
   outreachScrapeLog: "outreach_scrape_logs",
   outreachSetting: "outreach_settings",
@@ -39,7 +40,8 @@ const TABLES: Record<string, string> = {
 const HAS_UPDATED_AT = new Set(["outreachBrand", "outreachSetting"]);
 const RELATIONS: Record<string, Record<string, { model: string; type: "one" | "many"; fk: string }>> = {
   outreachContact: { brand: { model: "outreachBrand", type: "one", fk: "brandId" }, emails: { model: "outreachEmail", type: "many", fk: "contactId" } },
-  outreachBrand: { contacts: { model: "outreachContact", type: "many", fk: "brandId" } },
+  outreachBrand: { contacts: { model: "outreachContact", type: "many", fk: "brandId" }, founders: { model: "outreachFounder", type: "many", fk: "brandId" } },
+  outreachFounder: { brand: { model: "outreachBrand", type: "one", fk: "brandId" }, contacts: { model: "outreachContact", type: "many", fk: "founderId" } },
 };
 const q = (c: string) => `"${c.replace(/"/g, "")}"`;
 
@@ -51,7 +53,10 @@ function buildWhere(where: Where | undefined, params: unknown[]): string {
     if (v !== null && typeof v === "object" && !(v instanceof Date)) {
       if ("in" in v) { params.push(v.in); parts.push(`${q(col)} = ANY($${params.length})`); }
       if ("startsWith" in v) { params.push(String(v.startsWith).replace(/[%_\\]/g, "\\$&") + "%"); parts.push(`${q(col)} LIKE $${params.length}`); }
-      if ("not" in v) { params.push(v.not); parts.push(`${q(col)} <> $${params.length}`); }
+      if ("not" in v) {
+        if (v.not === null) parts.push(`${q(col)} IS NOT NULL`);
+        else { params.push(v.not); parts.push(`${q(col)} <> $${params.length}`); }
+      }
       if ("gte" in v) { params.push(v.gte); parts.push(`${q(col)} >= $${params.length}`); }
       if ("lt" in v) { params.push(v.lt); parts.push(`${q(col)} < $${params.length}`); }
     } else if (v === null) parts.push(`${q(col)} IS NULL`);
@@ -143,6 +148,7 @@ function delegate(model: string) {
 export const prisma = {
   outreachBrand: delegate("outreachBrand"),
   outreachContact: delegate("outreachContact"),
+  outreachFounder: delegate("outreachFounder"),
   outreachEmail: delegate("outreachEmail"),
   outreachScrapeLog: delegate("outreachScrapeLog"),
   outreachSetting: delegate("outreachSetting"),

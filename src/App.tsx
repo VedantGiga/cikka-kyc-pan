@@ -4,6 +4,7 @@ import { AppLayout } from './components/layout/AppLayout'
 import { LoginPage } from './pages/login/LoginPage'
 import { DashboardPage } from './pages/DashboardPage'
 import { BrandsPage } from './pages/BrandsPage'
+import { FoundersPage } from './pages/FoundersPage'
 import { TemplatesPage } from './pages/TemplatesPage'
 import { Logo } from './components/layout/Logo'
 import { Skeleton } from './components/ui/primitives'
@@ -30,6 +31,7 @@ export default function App() {
         <Route element={<AppLayout />}>
           <Route index element={<DashboardPage />} />
           <Route path="brands" element={<BrandsPage />} />
+          <Route path="founders" element={<FoundersPage />} />
           <Route path="templates" element={<TemplatesPage />} />
           <Route path="*" element={<NotFound />} />
         </Route>

@@ -3,14 +3,21 @@ import { api } from './client'
 export const NICHES = ['COSMETICS', 'FASHION', 'SHOES', 'BAGS', 'PERFUME'] as const
 export const NICHE_LABEL: Record<string, string> = { COSMETICS: 'Cosmetics', FASHION: 'Fashion', SHOES: 'Shoes', BAGS: 'Bags', PERFUME: 'Perfume' }
 
-export type Contact = { id: string; email: string; name: string | null; role: string; score: number; status: string }
-export type Brand = { id: string; name: string; domain: string; niche: string; status: string; source: string; phone: string | null; instagram: string | null; createdAt: string; contacts: Contact[] }
+export type Contact = { id: string; email: string; name: string | null; role: string; score: number; status: string; kind: 'PUBLISHED'; founderId: string | null }
+export type FounderLite = { id: string; name: string; title: string; confidence: number; sources: string }
+export type Brand = { id: string; name: string; domain: string; website: string; niche: string; status: string; source: string; phone: string | null; instagram: string | null; createdAt: string; contacts: Contact[]; founders?: FounderLite[] }
 export type Overview = {
   brands: { status: string; _count: number }[]
   contacts: { status: string; _count: number }[]
   senders: { index: number; from: string; dailyCap: number; sentToday: number; remaining: number }[]
   flags: { scraperEnabled: boolean; senderEnabled: boolean }
+  founders: { total: number; withEmail: number; pendingResearch: number }
+  niches: { niche: string; _count: number }[]
 }
+export type BrandQuery = { page?: number; pageSize?: number; q?: string; niche?: string; status?: string; contact?: string; founder?: string; quality?: string; sort?: string }
+export type BrandPage = { items: Brand[]; total: number; page: number; pageSize: number; facets: Record<string, number> }
+export type Founder =FounderLite & { sourceUrl: string | null; brand: Brand; contacts: Contact[] }
+export type ResearchResult = { brandId: string; brand: string; founders: string[]; emails: number }
 export type ScrapeResult = { niche: string; query: string; engine: string; candidates: number; newBrands: number; names: string[] }
 export type ScrapeLog = { id: string; niche: string; query: string; engine: string; candidates: number; newBrands: number; createdAt: string }
 export type Template = { niche: string; label: string; steps: { step: number; when: string; subject: string; body: string }[] }
@@ -21,15 +28,29 @@ export const authApi = {
 }
 export const outreachApi = {
   overview: () => api<Overview>('/overview'),
-  brands: (niche?: string) => api<{ items: Brand[] }>(`/brands${niche ? `?niche=${niche}` : ''}`),
+  brands: (f: BrandQuery) => {
+    const p = new URLSearchParams()
+    Object.entries(f).forEach(([k, v]) => { if (v) p.set(k, String(v)) })
+    return api<BrandPage>(`/brands?${p}`)
+  },
   import: (rows: { name?: string; website: string; niche: string }[]) => api<{ added: number; skipped: number }>('/brands/import', { method: 'POST', body: { rows } }),
   scrape: (niche: string) => api<{ results: ScrapeResult[] }>('/scrape', { method: 'POST', body: { niche } }),
   scrapeLogs: () => api<{ items: ScrapeLog[] }>('/scrape-logs'),
-  enrich: () => api('/enrich', { method: 'POST', body: { limit: 40 } }),
+  enrich: (brandId?: string) => api('/enrich', { method: 'POST', body: brandId ? { brandId } : { limit: 40 } }),
   sendBatch: () => api<{ sent: number; failed?: number; reason?: string }>('/send-batch', { method: 'POST', body: { limit: 5 } }),
   sendNow: (contactIds: string[]) => api<{ results: { contactId: string; email: string; ok: boolean; step?: number; error?: string }[]; reason?: string }>('/send-now', { method: 'POST', body: { contactIds } }),
+  sendBulk: (groups: string[], niche: string, dryRun: boolean) => api<{ matched: number; capacity: number; sent?: number; failed?: number; reason?: string; errors?: string[] }>('/send-bulk', { method: 'POST', body: { groups, niche, dryRun } }),
   setContact: (id: string, status: string) => api(`/contacts/${id}`, { method: 'PATCH', body: { status } }),
   setBrand: (id: string, status: string) => api(`/brands/${id}`, { method: 'PATCH', body: { status } }),
+  research: (limit = 12, brandId?: string) => api<{ results: ResearchResult[] }>('/research', { method: 'POST', body: brandId ? { brandId } : { limit } }),
+  founders: (f: { niche?: string; kind?: string; q?: string; withEmail?: boolean }) => {
+    const p = new URLSearchParams()
+    if (f.niche) p.set('niche', f.niche)
+    if (f.kind) p.set('kind', f.kind)
+    if (f.q) p.set('q', f.q)
+    if (f.withEmail) p.set('withEmail', '1')
+    return api<{ items: Founder[] }>(`/founders${p.toString() ? `?${p}` : ''}`)
+  },
   setFlags: (b: { scraperEnabled?: boolean; senderEnabled?: boolean }) => api<Overview['flags']>('/settings', { method: 'PATCH', body: b }),
   templates: () => api<{ items: Template[] }>('/templates'),
 }

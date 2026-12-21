@@ -61,3 +61,24 @@ CREATE TABLE IF NOT EXISTS outreach_settings (
   "value" TEXT NOT NULL,
   "updatedAt" TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Founder research ---------------------------------------------------------------
+ALTER TABLE outreach_brands ADD COLUMN IF NOT EXISTS "researchedAt" TIMESTAMPTZ;
+
+CREATE TABLE IF NOT EXISTS outreach_founders (
+  "id" TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
+  "brandId" TEXT NOT NULL REFERENCES outreach_brands("id") ON DELETE CASCADE,
+  "name" TEXT NOT NULL,
+  "nameKey" TEXT NOT NULL,
+  "title" TEXT NOT NULL DEFAULT 'FOUNDER',       -- FOUNDER | COFOUNDER | CEO
+  "sources" TEXT NOT NULL DEFAULT '',            -- comma list: site,wikidata,news
+  "sourceUrl" TEXT,
+  "confidence" INTEGER NOT NULL DEFAULT 50,
+  "createdAt" TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE ("brandId", "nameKey")
+);
+CREATE INDEX IF NOT EXISTS outreach_founders_brand_idx ON outreach_founders("brandId");
+
+ALTER TABLE outreach_contacts ADD COLUMN IF NOT EXISTS "kind" TEXT NOT NULL DEFAULT 'PUBLISHED'; -- PUBLISHED | PATTERN | GUESSED
+ALTER TABLE outreach_contacts ADD COLUMN IF NOT EXISTS "founderId" TEXT REFERENCES outreach_founders("id") ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS outreach_contacts_founder_idx ON outreach_contacts("founderId");

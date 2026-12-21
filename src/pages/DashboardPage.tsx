@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Loader2, Radar, Send, Sparkles } from 'lucide-react'
+import { Loader2, Radar, Send, Sparkles, UserSearch } from 'lucide-react'
 import { NICHES, NICHE_LABEL, outreachApi } from '../api/outreach'
+import { useOutreachActions } from '../hooks/useOutreachActions'
 import { errMsg } from '../api/errors'
 import { PageHeader } from '../components/layout/PageHeader'
 import { Card, CardHeader, EmptyState, ErrorState } from '../components/ui/primitives'
@@ -28,24 +29,12 @@ export function DashboardPage() {
   const qc = useQueryClient()
   const toast = useToast()
   const ov = useQuery({ queryKey: ['overview'], queryFn: outreachApi.overview })
-  const brands = useQuery({ queryKey: ['brands', ''], queryFn: () => outreachApi.brands() })
   const logs = useQuery({ queryKey: ['scrape-logs'], queryFn: outreachApi.scrapeLogs })
   const refresh = () => qc.invalidateQueries()
   const count = (s: string) => ov.data?.brands.find((b) => b.status === s)?._count ?? 0
-  const byNiche = (n: string) => (brands.data?.items ?? []).filter((b) => b.niche === n).length
+  const byNiche = (n: string) => ov.data?.niches?.find((x) => x.niche === n)?._count ?? 0
 
-  // One request per niche (each call has a serverless time limit), run one after another.
-  const scrape = useMutation({
-    mutationFn: async (niche?: string) => {
-      const list = niche ? [niche] : [...NICHES]
-      const results = []
-      for (const n of list) results.push(...(await outreachApi.scrape(n)).results)
-      return { results }
-    },
-    onSuccess: (r) => { toast.success(`Found ${r.results.reduce((a, x) => a + x.newBrands, 0)} new brands`); refresh() },
-    onError: (e) => toast.error(errMsg(e)),
-  })
-  const enrich = useMutation({ mutationFn: outreachApi.enrich, onSuccess: () => { toast.success('Contact search finished'); refresh() }, onError: (e) => toast.error(errMsg(e)) })
+  const { scrape, enrich, research, progress } = useOutreachActions()
   const flag = useMutation({
     mutationFn: (b: { scraperEnabled?: boolean; senderEnabled?: boolean }) => outreachApi.setFlags(b),
     onSuccess: (f, b) => { toast.success(b.scraperEnabled !== undefined ? `Auto-scraping ${f.scraperEnabled ? 'ON' : 'OFF'}` : `Auto-sending ${f.senderEnabled ? 'ON' : 'OFF'}`); refresh() },
@@ -57,13 +46,15 @@ export function DashboardPage() {
     <>
       <PageHeader title="Seller Outreach" subtitle="Find D2C brands in cosmetics, fashion, shoes, bags and perfume, reach their founders, and track replies."
         right={<>
-          <button className="btn-ghost" onClick={() => enrich.mutate()} disabled={enrich.isPending}>{enrich.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />} Find contacts</button>
+          <button className="btn-ghost" onClick={() => enrich.mutate(undefined)} disabled={enrich.isPending}>{enrich.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />} Find contacts</button>
+          <button className="btn-ghost" onClick={() => research.mutate(undefined)} disabled={research.isPending}>{research.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <UserSearch className="h-4 w-4" />} Research founders</button>
           <button className="btn-primary" onClick={() => send.mutate()} disabled={send.isPending}>{send.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />} Send next batch</button>
         </>} />
 
       {ov.isError ? <ErrorState error={ov.error} onRetry={() => ov.refetch()} /> : (
-        <div className="grid grid-cols-3 md:grid-cols-6 gap-3 mb-5">
+        <div className="grid grid-cols-3 md:grid-cols-7 gap-3 mb-5">
           {STAGES.map((s) => <Card key={s} className="p-3"><div className="text-[12px] text-ink-soft capitalize">{s.toLowerCase()}</div><div className="text-[22px] font-semibold tabular-nums">{count(s)}</div></Card>)}
+          <Card className="p-3"><div className="text-[12px] text-ink-soft">Founders found</div><div className="text-[22px] font-semibold tabular-nums">{ov.data?.founders.total ?? 0}</div></Card>
         </div>
       )}
 
@@ -84,7 +75,7 @@ export function DashboardPage() {
             </div>
           ))}
         </div>
-        {scrape.isPending && <p className="px-5 pb-4 text-[12.5px] text-ink-soft">Scraping runs one niche at a time and can take a minute or two. Please keep this page open.</p>}
+        {scrape.isPending && <p className="px-5 pb-4 text-[12.5px] text-ink-soft">{progress} Scraping runs one niche at a time and can take a minute or two. Please keep this page open.</p>}
         {scrape.data && (
           <div className="px-5 pb-5 space-y-1 text-[12.5px]">
             {scrape.data.results.map((r) => <div key={r.niche}><b>{NICHE_LABEL[r.niche]}</b>: {r.newBrands} new{r.names.length ? ` (${r.names.join(', ')})` : ''}</div>)}
