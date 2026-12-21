@@ -11,7 +11,7 @@ export function Logo({ compact = false }: { compact?: boolean }) {
       {!compact && (
         <div className="leading-tight">
           <div className="font-semibold text-[15px] tracking-[-0.02em]">Cikka</div>
-          <div className="text-[10.5px] text-ink-soft uppercase tracking-[0.08em]">KYC Operations</div>
+          <div className="text-[10.5px] text-ink-soft uppercase tracking-[0.08em]">Seller Outreach</div>
         </div>
       )}
     </div>

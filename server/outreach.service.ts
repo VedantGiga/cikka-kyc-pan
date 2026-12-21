@@ -1,0 +1,396 @@
+import dns from "node:dns/promises";
+import { Resend } from "resend";
+import { prisma } from "./db.js";
+
+export const NICHES = ["COSMETICS", "FASHION", "SHOES", "BAGS", "PERFUME"] as const;
+export type Niche = (typeof NICHES)[number];
+
+/** Public origin used in unsubscribe links. Falls back to the Vercel deployment URL. */
+export function publicBase(): string {
+  const v = process.env.OUTREACH_PUBLIC_URL || (process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : "") || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : "");
+  return v.replace(/\/$/, "");
+}
+
+// ---------------------------------------------------------------- senders
+// OUTREACH_SENDERS='[{"key":"re_xxx","from":"Cikka <partners@mail1.cikka.club>","dailyCap":90}, ...]'  (one per Resend account)
+export interface Sender { key: string; from: string; dailyCap: number }
+
+export function loadSenders(): Sender[] {
+  const from = (process.env.OUTREACH_FROM_EMAIL || "Cikka <business@cikka.club>").trim();
+  const cap = Math.min(Number(process.env.OUTREACH_DAILY_CAP) || 90, 95);
+  // 1) explicit list (one entry per Resend account)
+  try {
+    const raw = JSON.parse(process.env.OUTREACH_SENDERS || "[]");
+    const list = (Array.isArray(raw) ? raw : [])
+      .filter((x) => x?.key)
+      .map((x) => ({ key: String(x.key), from: String(x.from || from), dailyCap: Math.min(Number(x.dailyCap) || cap, 95) }));
+    if (list.length) return list;
+  } catch { /* fall through to env keys */ }
+  // 2) RESEND_API_KEY, plus optional RESEND_API_KEY_2 .. RESEND_API_KEY_5, all sending from business@cikka.club
+  const keys = [process.env.RESEND_API_KEY, ...[2, 3, 4, 5].map((n) => process.env[`RESEND_API_KEY_${n}`])]
+    .map((k) => (k || "").trim()).filter(Boolean);
+  return keys.map((key) => ({ key, from, dailyCap: cap }));
+}
+
+const startOfDay = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; };
+
+export async function senderStats() {
+  const senders = loadSenders();
+  const rows = await prisma.outreachEmail.groupBy({
+    by: ["senderIdx"], where: { sentAt: { gte: startOfDay() } }, _count: true,
+  });
+  return senders.map((s, i) => {
+    const sent = rows.find((r) => r.senderIdx === i)?._count ?? 0;
+    return { index: i, from: s.from, dailyCap: s.dailyCap, sentToday: sent, remaining: Math.max(0, s.dailyCap - sent) };
+  });
+}
+
+// ---------------------------------------------------------------- enrichment (free: crawl the brand's own site)
+const PATHS = ["", "/pages/contact", "/contact", "/contact-us", "/pages/contact-us", "/about", "/about-us", "/pages/about-us", "/pages/our-story", "/our-story", "/pages/team", "/team", "/pages/founders"];
+const EMAIL_RE = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi;
+const JUNK_EMAIL = /(\.(png|jpe?g|gif|svg|webp)$|sentry|wixpress|example\.|your@|name@|user@|@2x)/i;
+const GENERIC_LOCALS = ["hello", "hi", "contact", "care", "wecare", "support", "info", "help", "team", "sales", "orders", "customercare", "customercare", "feedback", "enquiry", "enquiries", "query", "service", "returns", "grievance", "shop", "store", "hey", "namaste", "talk", "admin", "office"];
+const NO_REPLY = /^(no-?reply|do-?not-?reply|donotreply|mailer-daemon|postmaster|abuse|privacy|legal|unsubscribe|bounce|notifications?|newsletter|webmaster|security|careers?|jobs?|hr|recruit\w*)\b/i;
+
+/** Emails inside escaped JSON/URLs come out as "u003eabc@x.com" or "%20abc@x.com"; strip the junk prefix. */
+function cleanEmail(raw: string): string {
+  let e = raw.toLowerCase();
+  try { e = decodeURIComponent(e); } catch { /* keep */ }
+  e = e.replace(/^(u003[ce]|u0026|x3[ce]|%[0-9a-f]{2})+/i, "").replace(/^[^a-z0-9]+/, "");
+  return e;
+}
+
+async function fetchText(url: string): Promise<string> {
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 8000);
+    const res = await fetch(url, { signal: ctrl.signal, redirect: "follow", headers: { "User-Agent": "Mozilla/5.0 (compatible; CikkaPartnerBot/1.0; +https://cikka.club)" } });
+    clearTimeout(t);
+    if (!res.ok) return "";
+    const ct = res.headers.get("content-type") || "";
+    if (!ct.includes("text/html")) return "";
+    return (await res.text()).slice(0, 600_000);
+  } catch { return ""; }
+}
+
+/** in.sugarcosmetics.com -> sugarcosmetics.com (brand mailboxes live on the bare domain). */
+export function baseDomain(d: string): string {
+  const parts = d.split(".");
+  while (parts.length > 2 && !(parts.length === 3 && /^(co|com|org|net)$/.test(parts[1])) && /^(www|in|shop|store|buy|m|app|web|india|en)$/.test(parts[0])) parts.shift();
+  return parts.join(".");
+}
+
+export function normalizeDomain(input: string): string | null {
+  try {
+    const u = new URL(/^https?:\/\//i.test(input) ? input : `https://${input}`);
+    return u.hostname.replace(/^www\./, "").toLowerCase() || null;
+  } catch { return null; }
+}
+
+function classify(email: string, nearText: string): { role: string; score: number; name?: string } {
+  const local = email.split("@")[0].toLowerCase();
+  const ctx = nearText.toLowerCase();
+  const nameMatch = nearText.match(/([A-Z][a-z]+(?:\s[A-Z][a-z]+){1,2})\s*[,\-–|(]?\s*(Co-?\s?Founder|Founder|CEO|Director)/);
+  if (/co-?\s?founder/.test(ctx) && nameMatch) return { role: "COFOUNDER", score: 90, name: nameMatch[1] };
+  if (nameMatch) return { role: /ceo/i.test(nameMatch[2]) ? "CEO" : "FOUNDER", score: 90, name: nameMatch[1] };
+  if (/founder|ceo/.test(local)) return { role: "FOUNDER", score: 85 };
+  if (/partner|collab|business|brand|bd|affiliate|wholesale/.test(local)) return { role: "PARTNERSHIPS", score: 75 };
+  if (/market|growth|pr$|media/.test(local)) return { role: "MARKETING", score: 65 };
+  if (GENERIC_LOCALS.includes(local)) return { role: "GENERIC", score: 35 };
+  // firstname@brand.com with no founder evidence: could be anyone on the team, so keep it low and let a human decide
+  return { role: "TEAM", score: 40 };
+}
+
+async function hasMx(domain: string): Promise<boolean> {
+  try { return (await dns.resolveMx(domain)).length > 0; } catch { return false; }
+}
+
+export async function enrichBrand(brandId: string, maxMs = 20_000) {
+  const deadline = Date.now() + maxMs;
+  const brand = await prisma.outreachBrand.findUnique({ where: { id: brandId } });
+  if (!brand) throw new Error("Brand not found");
+  const found = new Map<string, { role: string; score: number; name?: string }>();
+  let phone: string | undefined;
+  let instagram: string | undefined;
+
+  for (const p of PATHS) {
+    if (Date.now() > deadline) break;
+    const html = await fetchText(`https://${brand.domain}${p}`);
+    if (!html) continue;
+    const text = html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+    instagram ||= html.match(/instagram\.com\/([a-z0-9._]{2,30})/i)?.[1];
+    phone ||= text.match(/(?:\+91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}/)?.[0];
+    const hay = html.replace(/mailto:/gi, " ") + " " + text;
+    for (const m of hay.matchAll(EMAIL_RE)) {
+      const email = cleanEmail(m[0]);
+      if (JUNK_EMAIL.test(email) || NO_REPLY.test(email.split("@")[0]) || !/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(email)) continue;
+      const edom = email.split("@")[1];
+      // only mailboxes on the brand's own domain (or a public mailbox that sits right beside a founder mention)
+      const bd = baseDomain(brand.domain);
+      if (!(edom === bd || edom.endsWith("." + bd))) continue;
+      const idx = text.toLowerCase().indexOf(email);
+      const near = idx >= 0 ? text.slice(Math.max(0, idx - 120), idx + 120) : "";
+      const c = classify(email, near);
+      const prev = found.get(email);
+      if (!prev || c.score > prev.score) found.set(email, c);
+    }
+    if (found.size >= 6) break;
+  }
+
+  const mx = await hasMx(brand.domain);
+  let created = 0;
+  if (mx) {
+    for (const [email, c] of found) {
+      const exists = await prisma.outreachContact.findUnique({ where: { email } });
+      if (exists) continue;
+      await prisma.outreachContact.create({ data: { brandId, email, name: c.name, role: c.role, score: c.score, mxValid: true } });
+      created++;
+    }
+  }
+  const total = await prisma.outreachContact.count({ where: { brandId } });
+  await prisma.outreachBrand.update({
+    where: { id: brandId },
+    data: { status: total ? "ENRICHED" : "NO_CONTACT", phone: brand.phone ?? phone, instagram: brand.instagram ?? instagram },
+  });
+  return { brandId, contactsFound: created, total };
+}
+
+/** Looks up contacts for NEW brands (6 at a time) and stops starting new brands once `budgetMs` is used (serverless time limit). */
+export async function enrichPending(limit = 10, budgetMs = 40_000) {
+  const end = Date.now() + budgetMs;
+  const brands = await prisma.outreachBrand.findMany({ where: { status: "NEW" }, take: limit, orderBy: { createdAt: "asc" } });
+  const out: unknown[] = [];
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(6, brands.length) }, async () => {
+    while (i < brands.length && Date.now() < end) {
+      const b = brands[i++];
+      out.push(await enrichBrand(b.id, Math.max(4000, Math.min(15_000, end - Date.now()))).catch((e) => ({ brandId: b.id, error: String(e?.message || e) })));
+    }
+  }));
+  return out;
+}
+
+// ---------------------------------------------------------------- import
+export async function importBrands(rows: { name?: string; website: string; niche: string }[]) {
+  let added = 0, skipped = 0;
+  for (const r of rows) {
+    const domain = normalizeDomain(r.website || "");
+    const niche = String(r.niche || "").toUpperCase();
+    if (!domain || !(NICHES as readonly string[]).includes(niche)) { skipped++; continue; }
+    const exists = await prisma.outreachBrand.findUnique({ where: { domain } });
+    if (exists) { skipped++; continue; }
+    await prisma.outreachBrand.create({ data: { name: r.name?.trim() || domain.split(".")[0], domain, website: `https://${domain}`, niche, source: "import" } });
+    added++;
+  }
+  return { added, skipped };
+}
+
+// ---------------------------------------------------------------- email content (per-niche templates)
+// Placeholders: {{greeting}} {{brand}}. Step 1 = intro, 2 = follow-up (day 4), 3 = last note (day 9).
+interface Tpl { label: string; steps: { subject: string; body: string }[] }
+const INTRO = "I'm reaching out from Cikka, a rewards-led shopping app where members earn and spend CI Points on products they love.";
+export const TEMPLATES: Record<string, Tpl> = {
+  COSMETICS: { label: "Beauty & cosmetics", steps: [
+    { subject: "Bringing {{brand}} to Cikka's beauty shoppers", body: "{{greeting}}\n\n" + INTRO + " Beauty is one of our fastest-growing categories, and {{brand}}'s range stood out to us.\n\nWe're onboarding a handful of standout skincare and makeup brands as sellers. If you're open to it, just reply and we'll set up a quick call and walk you through how onboarding works.\n\nThanks,\nTeam Cikka" },
+    { subject: "Re: Bringing {{brand}} to Cikka's beauty shoppers", body: "{{greeting}}\n\nA quick follow-up on my earlier note. Happy to share how seller onboarding and payouts work for beauty brands, with no commitment.\n\nTeam Cikka" },
+    { subject: "Closing the loop on {{brand}} x Cikka", body: "{{greeting}}\n\nI'll close the loop here so I don't clutter your inbox. If selling {{brand}} on Cikka is ever of interest, just reply and we'll pick it up.\n\nTeam Cikka" },
+  ] },
+  FASHION: { label: "Fashion & apparel", steps: [
+    { subject: "Selling {{brand}} on Cikka", body: "{{greeting}}\n\n" + INTRO + " Our members shop fashion often, and {{brand}} fits the kind of homegrown label they look for.\n\nWe're bringing on a small set of fashion brands as sellers. Reply to this email and we'll share the onboarding steps and arrange a short call.\n\nThanks,\nTeam Cikka" },
+    { subject: "Re: Selling {{brand}} on Cikka", body: "{{greeting}}\n\nFollowing up on my note below. Glad to share what seller onboarding, listing and payouts look like for fashion brands.\n\nTeam Cikka" },
+    { subject: "Last note from Cikka", body: "{{greeting}}\n\nLast message from me, I promise. If you'd like {{brand}} in front of Cikka members, reply any time and we'll take it from there.\n\nTeam Cikka" },
+  ] },
+  SHOES: { label: "Footwear", steps: [
+    { subject: "Footwear partnership: {{brand}} x Cikka", body: "{{greeting}}\n\n" + INTRO + " We're building out our footwear category and {{brand}} is on our shortlist of brands to onboard.\n\nIf you'd like to hear how selling on Cikka works, reply here and we'll arrange a quick call.\n\nThanks,\nTeam Cikka" },
+    { subject: "Re: Footwear partnership: {{brand}} x Cikka", body: "{{greeting}}\n\nJust checking in on my earlier email. Happy to walk through onboarding, shipping and payouts for footwear sellers.\n\nTeam Cikka" },
+    { subject: "Final note on {{brand}} x Cikka", body: "{{greeting}}\n\nI'll leave it here. If you ever want {{brand}} listed on Cikka, reply and we'll set things up.\n\nTeam Cikka" },
+  ] },
+  BAGS: { label: "Bags & accessories", steps: [
+    { subject: "Listing {{brand}} on Cikka", body: "{{greeting}}\n\n" + INTRO + " We're adding bags and accessories brands, and {{brand}}'s designs caught our eye.\n\nIf you'd like to know how selling on Cikka works, reply and we'll set up a short call.\n\nThanks,\nTeam Cikka" },
+    { subject: "Re: Listing {{brand}} on Cikka", body: "{{greeting}}\n\nFollowing up on my last email. I can share the onboarding steps and how payouts work whenever you're ready.\n\nTeam Cikka" },
+    { subject: "Closing the loop: {{brand}} x Cikka", body: "{{greeting}}\n\nI won't keep emailing. If {{brand}} on Cikka sounds interesting later, just reply.\n\nTeam Cikka" },
+  ] },
+  PERFUME: { label: "Fragrance", steps: [
+    { subject: "Bringing {{brand}} fragrances to Cikka", body: "{{greeting}}\n\n" + INTRO + " Fragrance is a category our members love to gift and explore, and {{brand}} is a brand we'd like to feature.\n\nWe're onboarding a few fragrance brands as sellers. Reply to this email and we'll share details and arrange a quick call.\n\nThanks,\nTeam Cikka" },
+    { subject: "Re: Bringing {{brand}} fragrances to Cikka", body: "{{greeting}}\n\nA quick follow-up. Happy to explain how seller onboarding and payouts work for fragrance brands, no commitment.\n\nTeam Cikka" },
+    { subject: "Last note from Cikka", body: "{{greeting}}\n\nLast one from me. If you'd like {{brand}} on Cikka, reply any time and we'll pick it up.\n\nTeam Cikka" },
+  ] },
+};
+
+const fill = (t: string, brand: string, greeting: string) => t.replace(/{{greeting}}/g, greeting).replace(/{{brand}}/g, brand);
+
+function render(step: number, brandName: string, niche: string, contactName: string | undefined, unsubUrl: string) {
+  const tpl = TEMPLATES[niche] || TEMPLATES.FASHION;
+  const st = tpl.steps[Math.min(Math.max(step, 1), 3) - 1];
+  const greeting = contactName ? `Hi ${contactName.split(" ")[0]},` : `Hi ${brandName} team,`;
+  const body = fill(st.body, brandName, greeting);
+  const label = tpl.label.toLowerCase();
+  const footer = `Cikka · you're receiving this because ${brandName} sells ${label} products online. Not interested? Unsubscribe: ${unsubUrl}`;
+  const esc = (x: string) => x.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  const html = `<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.6;color:#222">${esc(body).split("\n").map((l) => l ? `<p style="margin:0 0 12px">${l}</p>` : "").join("")}<p style="font-size:12px;color:#888;margin-top:24px">Cikka · you're receiving this because ${esc(brandName)} sells ${label} products online. <a href="${unsubUrl}">Unsubscribe</a></p></div>`;
+  return { subject: fill(st.subject, brandName, greeting), text: body + "\n\n--\n" + footer, html };
+}
+
+export function getTemplates() {
+  return Object.entries(TEMPLATES).map(([niche, t]) => ({
+    niche, label: t.label,
+    steps: t.steps.map((st, i) => ({ step: i + 1, when: ["Intro", "Follow-up (day 4)", "Last note (day 9)"][i], subject: fill(st.subject, "{{brand}}", "Hi {{name}},"), body: fill(st.body, "{{brand}}", "Hi {{name}},") })),
+  }));
+}
+
+// ---------------------------------------------------------------- batch sender
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Sends one small batch. Safe to call from cron every few minutes:
+ *  - never exceeds a sender's daily cap
+ *  - round-robins across Resend accounts so no single mailbox bursts
+ *  - max `maxPerRun` emails, spaced 20-60s apart (looks human, protects reputation)
+ *  - at most one email per brand per run, and skips unsubscribed/bounced/replied contacts
+ *  - follow-ups only after 4 days (step 2) / 9 days (step 3) with no reply
+ */
+export async function runSendBatch(opts: { maxPerRun?: number; spacing?: boolean } = {}) {
+  const senders = loadSenders();
+  if (!senders.length) return { sent: 0, reason: "No senders configured (OUTREACH_SENDERS)" };
+  const base = publicBase();
+  const maxPerRun = opts.maxPerRun ?? 5;
+  const stats = await senderStats();
+  const remaining = stats.map((s) => s.remaining);
+  if (!remaining.some((r) => r > 0)) return { sent: 0, reason: "Daily caps reached" };
+
+  const day = 86_400_000;
+  const due: { contactId: string; step: number }[] = [];
+  const fresh = await prisma.outreachContact.findMany({
+    where: { status: "APPROVED", emails: { none: {} } },
+    orderBy: { score: "desc" }, take: maxPerRun * 3, select: { id: true, brandId: true },
+  });
+  const seenBrands = new Set<string>();
+  for (const c of fresh) { if (!seenBrands.has(c.brandId)) { seenBrands.add(c.brandId); due.push({ contactId: c.id, step: 1 }); } }
+
+  const sentContacts = await prisma.outreachContact.findMany({
+    where: { status: "SENT" }, include: { emails: { orderBy: { step: "desc" }, take: 1 } }, take: 50,
+  });
+  for (const c of sentContacts) {
+    const last = c.emails[0];
+    if (!last || last.step >= 3) continue;
+    const wait = last.step === 1 ? 4 * day : 5 * day;
+    if (Date.now() - last.sentAt.getTime() >= wait) due.push({ contactId: c.id, step: last.step + 1 });
+  }
+
+  let sent = 0, failed = 0, rr = (await prisma.outreachEmail.count({ where: { sentAt: { gte: startOfDay() } } })) % senders.length;
+  for (const job of due) {
+    if (sent >= maxPerRun) break;
+    let idx = -1;
+    for (let k = 0; k < senders.length; k++) { const i = (rr + k) % senders.length; if (remaining[i] > 0) { idx = i; break; } }
+    if (idx < 0) break;
+    rr = idx + 1;
+
+    const contact = await prisma.outreachContact.findUnique({ where: { id: job.contactId }, include: { brand: true } });
+    if (!contact || ["BOUNCED", "COMPLAINED", "UNSUBSCRIBED", "REPLIED", "REJECTED"].includes(contact.status)) continue;
+
+    const unsubUrl = `${base}/api/outreach/unsubscribe/${contact.unsubToken}`;
+    const msg = render(job.step, contact.brand.name, contact.brand.niche, contact.name ?? undefined, unsubUrl);
+    try {
+      const resend = new Resend(senders[idx].key);
+      const { data, error } = await resend.emails.send({
+        from: senders[idx].from, to: contact.email, subject: msg.subject, text: msg.text, html: msg.html,
+        headers: { "List-Unsubscribe": `<${unsubUrl}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" },
+      });
+      if (error) throw new Error(error.message);
+      await prisma.outreachEmail.create({ data: { contactId: contact.id, step: job.step, senderIdx: idx, resendId: data?.id } });
+      await prisma.outreachContact.update({ where: { id: contact.id }, data: { status: "SENT" } });
+      await prisma.outreachBrand.update({ where: { id: contact.brandId }, data: { status: "EMAILED" } });
+      remaining[idx]--; sent++;
+    } catch (e: any) {
+      failed++;
+      await prisma.outreachEmail.create({ data: { contactId: contact.id, step: job.step, senderIdx: idx, status: "FAILED", error: String(e?.message || e).slice(0, 300) } });
+    }
+    if (opts.spacing !== false && sent < maxPerRun) await sleep(20_000 + Math.random() * 40_000);
+  }
+  return { sent, failed, queued: due.length };
+}
+
+// ---------------------------------------------------------------- webhooks / unsubscribe
+export async function handleResendEvent(evt: { type?: string; data?: { email_id?: string } }) {
+  const id = evt?.data?.email_id;
+  if (!id) return;
+  const map: Record<string, string> = { "email.delivered": "DELIVERED", "email.bounced": "BOUNCED", "email.complained": "COMPLAINED" };
+  const status = map[evt.type || ""];
+  if (!status) return;
+  const mail = await prisma.outreachEmail.findFirst({ where: { resendId: id } });
+  if (!mail) return;
+  await prisma.outreachEmail.update({ where: { id: mail.id }, data: { status } });
+  if (status !== "DELIVERED") await prisma.outreachContact.update({ where: { id: mail.contactId }, data: { status } });
+}
+
+export async function unsubscribe(token: string) {
+  const c = await prisma.outreachContact.findUnique({ where: { unsubToken: token } });
+  if (!c) return false;
+  await prisma.outreachContact.update({ where: { id: c.id }, data: { status: "UNSUBSCRIBED" } });
+  return true;
+}
+
+// ---------------------------------------------------------------- dashboard switches
+export type FlagKey = "scraperEnabled" | "senderEnabled";
+
+export async function getFlags(): Promise<Record<FlagKey, boolean>> {
+  const rows = await prisma.outreachSetting.findMany();
+  const on = (k: FlagKey) => rows.find((r) => r.key === k)?.value === "true";
+  return { scraperEnabled: on("scraperEnabled"), senderEnabled: on("senderEnabled") };
+}
+
+export async function setFlag(key: FlagKey, value: boolean) {
+  await prisma.outreachSetting.upsert({ where: { key }, create: { key, value: String(value) }, update: { value: String(value) } });
+}
+
+// ---------------------------------------------------------------- instant send (hand-picked contacts)
+export interface SendNowResult { contactId: string; email: string; ok: boolean; step?: number; error?: string }
+
+/**
+ * Sends immediately to the chosen contacts (no spacing). Still honours: sender daily caps, suppression
+ * (bounced / complained / unsubscribed), and the 3-step limit. Picking a contact counts as approving it.
+ */
+export async function sendNow(contactIds: string[]): Promise<{ results: SendNowResult[]; reason?: string }> {
+  const senders = loadSenders();
+  if (!senders.length) return { results: [], reason: "No Resend senders configured. Set OUTREACH_SENDERS on the backend." };
+  const base = publicBase();
+  const stats = await senderStats();
+  const remaining = stats.map((s) => s.remaining);
+  let rr = (await prisma.outreachEmail.count({ where: { sentAt: { gte: startOfDay() } } })) % senders.length;
+  const results: SendNowResult[] = [];
+
+  for (const id of contactIds.slice(0, 25)) {
+    const contact = await prisma.outreachContact.findUnique({ where: { id }, include: { brand: true, emails: { where: { status: { not: "FAILED" } }, orderBy: { step: "desc" }, take: 1 } } });
+    if (!contact) { results.push({ contactId: id, email: "?", ok: false, error: "Contact not found" }); continue; }
+    const fail = (error: string) => results.push({ contactId: id, email: contact.email, ok: false, error });
+    if (["BOUNCED", "COMPLAINED", "UNSUBSCRIBED"].includes(contact.status)) { fail(`Suppressed (${contact.status.toLowerCase()})`); continue; }
+    const step = (contact.emails[0]?.step ?? 0) + 1;
+    if (step > 3) { fail("All 3 emails already sent"); continue; }
+
+    let idx = -1;
+    for (let k = 0; k < senders.length; k++) { const i = (rr + k) % senders.length; if (remaining[i] > 0) { idx = i; break; } }
+    if (idx < 0) { fail("Daily sending limit reached on all Resend accounts"); continue; }
+    rr = idx + 1;
+
+    const unsubUrl = `${base}/api/outreach/unsubscribe/${contact.unsubToken}`;
+    const msg = render(step, contact.brand.name, contact.brand.niche, contact.name ?? undefined, unsubUrl);
+    try {
+      const resend = new Resend(senders[idx].key);
+      const { data, error } = await resend.emails.send({
+        from: senders[idx].from, to: contact.email, subject: msg.subject, text: msg.text, html: msg.html,
+        headers: { "List-Unsubscribe": `<${unsubUrl}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" },
+      });
+      if (error) throw new Error(error.message);
+      await prisma.outreachEmail.create({ data: { contactId: contact.id, step, senderIdx: idx, resendId: data?.id } });
+      await prisma.outreachContact.update({ where: { id: contact.id }, data: { status: "SENT" } });
+      await prisma.outreachBrand.update({ where: { id: contact.brandId }, data: { status: "EMAILED" } });
+      remaining[idx]--;
+      results.push({ contactId: id, email: contact.email, ok: true, step });
+    } catch (e: any) {
+      const m = String(e?.message || e).slice(0, 300);
+      await prisma.outreachEmail.create({ data: { contactId: contact.id, step, senderIdx: idx, status: "FAILED", error: m } });
+      fail(m);
+    }
+  }
+  return { results };
+}

@@ -1,0 +1,35 @@
+import { api } from './client'
+
+export const NICHES = ['COSMETICS', 'FASHION', 'SHOES', 'BAGS', 'PERFUME'] as const
+export const NICHE_LABEL: Record<string, string> = { COSMETICS: 'Cosmetics', FASHION: 'Fashion', SHOES: 'Shoes', BAGS: 'Bags', PERFUME: 'Perfume' }
+
+export type Contact = { id: string; email: string; name: string | null; role: string; score: number; status: string }
+export type Brand = { id: string; name: string; domain: string; niche: string; status: string; source: string; phone: string | null; instagram: string | null; createdAt: string; contacts: Contact[] }
+export type Overview = {
+  brands: { status: string; _count: number }[]
+  contacts: { status: string; _count: number }[]
+  senders: { index: number; from: string; dailyCap: number; sentToday: number; remaining: number }[]
+  flags: { scraperEnabled: boolean; senderEnabled: boolean }
+}
+export type ScrapeResult = { niche: string; query: string; engine: string; candidates: number; newBrands: number; names: string[] }
+export type ScrapeLog = { id: string; niche: string; query: string; engine: string; candidates: number; newBrands: number; createdAt: string }
+export type Template = { niche: string; label: string; steps: { step: number; when: string; subject: string; body: string }[] }
+
+export const authApi = {
+  login: (email: string, password: string) => api<{ token: string; email: string }>('/auth/login', { method: 'POST', body: { email, password } }),
+  me: () => api<{ email: string }>('/auth/me'),
+}
+export const outreachApi = {
+  overview: () => api<Overview>('/overview'),
+  brands: (niche?: string) => api<{ items: Brand[] }>(`/brands${niche ? `?niche=${niche}` : ''}`),
+  import: (rows: { name?: string; website: string; niche: string }[]) => api<{ added: number; skipped: number }>('/brands/import', { method: 'POST', body: { rows } }),
+  scrape: (niche: string) => api<{ results: ScrapeResult[] }>('/scrape', { method: 'POST', body: { niche } }),
+  scrapeLogs: () => api<{ items: ScrapeLog[] }>('/scrape-logs'),
+  enrich: () => api('/enrich', { method: 'POST', body: { limit: 40 } }),
+  sendBatch: () => api<{ sent: number; failed?: number; reason?: string }>('/send-batch', { method: 'POST', body: { limit: 5 } }),
+  sendNow: (contactIds: string[]) => api<{ results: { contactId: string; email: string; ok: boolean; step?: number; error?: string }[]; reason?: string }>('/send-now', { method: 'POST', body: { contactIds } }),
+  setContact: (id: string, status: string) => api(`/contacts/${id}`, { method: 'PATCH', body: { status } }),
+  setBrand: (id: string, status: string) => api(`/brands/${id}`, { method: 'PATCH', body: { status } }),
+  setFlags: (b: { scraperEnabled?: boolean; senderEnabled?: boolean }) => api<Overview['flags']>('/settings', { method: 'PATCH', body: b }),
+  templates: () => api<{ items: Template[] }>('/templates'),
+}
