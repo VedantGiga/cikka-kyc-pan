@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import dns from "node:dns/promises";
 import { Resend } from "resend";
 import { prisma, sql } from "./db.js";
@@ -49,7 +51,7 @@ export async function senderStats() {
 const PATHS = ["", "/pages/contact", "/contact", "/contact-us", "/pages/contact-us", "/about", "/about-us", "/pages/about-us", "/pages/our-story", "/our-story", "/pages/team", "/team", "/pages/founders"];
 const EMAIL_RE = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi;
 const JUNK_EMAIL = /(\.(png|jpe?g|gif|svg|webp)$|sentry|wixpress|example\.|your@|name@|user@|@2x)/i;
-const GENERIC_LOCALS = ["hello", "hi", "contact", "care", "wecare", "support", "info", "help", "team", "sales", "orders", "customercare", "customercare", "feedback", "enquiry", "enquiries", "query", "service", "returns", "grievance", "shop", "store", "hey", "namaste", "talk", "admin", "office"];
+const GENERIC_LOCALS = ["hello", "hi", "contact", "care", "wecare", "support", "info", "help", "sales", "orders", "customercare", "customercare", "feedback", "enquiry", "enquiries", "query", "service", "returns", "grievance", "shop", "store", "hey", "namaste", "talk", "admin", "office"];
 const NO_REPLY = /^(no-?reply|do-?not-?reply|donotreply|mailer-daemon|postmaster|abuse|privacy|legal|unsubscribe|bounce|notifications?|newsletter|webmaster|security|careers?|jobs?|hr|recruit\w*)\b/i;
 
 /** Emails inside escaped JSON/URLs come out as "u003eabc@x.com" or "%20abc@x.com"; strip the junk prefix. */
@@ -96,6 +98,7 @@ function classify(email: string, nearText: string): { role: string; score: numbe
   if (/founder|ceo/.test(local)) return { role: "FOUNDER", score: 85 };
   if (/partner|collab|business|brand|bd|affiliate|wholesale/.test(local)) return { role: "PARTNERSHIPS", score: 75 };
   if (/market|growth|pr$|media/.test(local)) return { role: "MARKETING", score: 65 };
+  if (local === "team") return { role: "TEAM", score: 60 };
   if (GENERIC_LOCALS.includes(local)) return { role: "GENERIC", score: 35 };
   // firstname@brand.com with no founder evidence: could be anyone on the team, so keep it low and let a human decide
   return { role: "TEAM", score: 40 };
@@ -149,6 +152,7 @@ export async function enrichBrand(brandId: string, maxMs = 20_000) {
     for (const [email, c] of found) {
       const exists = await prisma.outreachContact.findUnique({ where: { email } });
       if (exists) continue;
+      if (c.role === "GENERIC") continue; // info@, hello@, support@ ... are never saved
       await prisma.outreachContact.create({ data: { brandId, email, name: c.name, role: c.role, score: c.score, mxValid: true } });
       created++;
     }
@@ -192,7 +196,7 @@ export async function importBrands(rows: { name?: string; website: string; niche
 }
 
 // ---------------------------------------------------------------- email content (per-niche templates)
-// Placeholders: {{greeting}} {{brand}}. Step 1 = intro, 2 = follow-up (day 4), 3 = last note (day 9).
+// Placeholders: {{greeting}} {{brand}}. Step 1 = intro, 2 = follow-up (day 3), 3 = last note (day 6).
 interface Tpl { label: string; steps: { subject: string; body: string }[] }
 const INTRO = "I'm Sujal, founder of Cikka, a rewards-led shopping app where members earn and spend CI Points on products they love. The rewards are funded by the market itself, not by the brands that sell here.";
 // Early-joiner offer, included in the first email of every category.
@@ -200,27 +204,27 @@ const PERKS = "As one of our early joiners, {{brand}} would get:\n- 60 days of f
 const CTA = "If this sounds interesting, just reply to this email and we'll set up a quick call to walk you through onboarding.";
 export const TEMPLATES: Record<string, Tpl> = {
   COSMETICS: { label: "Beauty & cosmetics", steps: [
-    { subject: "Bringing {{brand}} to Cikka's beauty shoppers", body: "{{greeting}}\n\n" + INTRO + " Beauty is one of our fastest-growing categories, and {{brand}}'s range stood out to us. We're onboarding a small set of skincare and makeup brands as sellers.\n\n" + PERKS + "\n\n" + CTA + "\n\nThanks,\nSujal\nFounder, Cikka" },
+    { subject: "Bringing {{brand}} to Cikka's beauty shoppers", body: "{{greeting}}\n\n" + INTRO + " Beauty is one of our fastest-growing categories, and {{brand}}'s range stood out to us. We're onboarding a small set of skincare and makeup brands as sellers.\n\n" + PERKS + "\n\n" + CTA + "\n\nThanks," },
     { subject: "Re: Bringing {{brand}} to Cikka's beauty shoppers", body: "{{greeting}}\n\nA quick follow-up on my earlier note. Happy to share how seller onboarding and payouts work for beauty brands, with no commitment.\n\nThanks,\nTeam Cikka" },
     { subject: "Closing the loop on {{brand}} x Cikka", body: "{{greeting}}\n\nI'll close the loop here so I don't clutter your inbox. If selling {{brand}} on Cikka is ever of interest, just reply and we'll pick it up.\n\nThanks,\nTeam Cikka" },
   ] },
   FASHION: { label: "Fashion & apparel", steps: [
-    { subject: "Selling {{brand}} on Cikka", body: "{{greeting}}\n\n" + INTRO + " Our members shop fashion often, and {{brand}} fits the kind of homegrown label they look for. We're bringing on a small set of fashion brands as sellers.\n\n" + PERKS + "\n\n" + CTA + "\n\nThanks,\nSujal\nFounder, Cikka" },
+    { subject: "Selling {{brand}} on Cikka", body: "{{greeting}}\n\n" + INTRO + " Our members shop fashion often, and {{brand}} fits the kind of homegrown label they look for. We're bringing on a small set of fashion brands as sellers.\n\n" + PERKS + "\n\n" + CTA + "\n\nThanks," },
     { subject: "Re: Selling {{brand}} on Cikka", body: "{{greeting}}\n\nFollowing up on my note below. Glad to share what seller onboarding, listing and payouts look like for fashion brands.\n\nThanks,\nTeam Cikka" },
     { subject: "Last note from Cikka", body: "{{greeting}}\n\nLast message from me, I promise. If you'd like {{brand}} in front of Cikka members, reply any time and we'll take it from there.\n\nThanks,\nTeam Cikka" },
   ] },
   SHOES: { label: "Footwear", steps: [
-    { subject: "Footwear partnership: {{brand}} x Cikka", body: "{{greeting}}\n\n" + INTRO + " We're building out our footwear category and {{brand}} is on our shortlist of brands to onboard as sellers.\n\n" + PERKS + "\n\n" + CTA + "\n\nThanks,\nSujal\nFounder, Cikka" },
+    { subject: "Footwear partnership: {{brand}} x Cikka", body: "{{greeting}}\n\n" + INTRO + " We're building out our footwear category and {{brand}} is on our shortlist of brands to onboard as sellers.\n\n" + PERKS + "\n\n" + CTA + "\n\nThanks," },
     { subject: "Re: Footwear partnership: {{brand}} x Cikka", body: "{{greeting}}\n\nJust checking in on my earlier email. Happy to walk through onboarding, shipping and payouts for footwear sellers.\n\nThanks,\nTeam Cikka" },
     { subject: "Final note on {{brand}} x Cikka", body: "{{greeting}}\n\nI'll leave it here. If you ever want {{brand}} listed on Cikka, reply and we'll set things up.\n\nThanks,\nTeam Cikka" },
   ] },
   BAGS: { label: "Bags & accessories", steps: [
-    { subject: "Listing {{brand}} on Cikka", body: "{{greeting}}\n\n" + INTRO + " We're adding bags and accessories brands, and {{brand}}'s designs caught our eye. We're onboarding a small set of them as sellers.\n\n" + PERKS + "\n\n" + CTA + "\n\nThanks,\nSujal\nFounder, Cikka" },
+    { subject: "Listing {{brand}} on Cikka", body: "{{greeting}}\n\n" + INTRO + " We're adding bags and accessories brands, and {{brand}}'s designs caught our eye. We're onboarding a small set of them as sellers.\n\n" + PERKS + "\n\n" + CTA + "\n\nThanks," },
     { subject: "Re: Listing {{brand}} on Cikka", body: "{{greeting}}\n\nFollowing up on my last email. I can share the onboarding steps and how payouts work whenever you're ready.\n\nThanks,\nTeam Cikka" },
     { subject: "Closing the loop: {{brand}} x Cikka", body: "{{greeting}}\n\nI won't keep emailing. If {{brand}} on Cikka sounds interesting later, just reply.\n\nThanks,\nTeam Cikka" },
   ] },
   PERFUME: { label: "Fragrance", steps: [
-    { subject: "Bringing {{brand}} fragrances to Cikka", body: "{{greeting}}\n\n" + INTRO + " Fragrance is a category our members love to gift and explore, and {{brand}} is a brand we'd like to feature. We're onboarding a few fragrance brands as sellers.\n\n" + PERKS + "\n\n" + CTA + "\n\nThanks,\nSujal\nFounder, Cikka" },
+    { subject: "Bringing {{brand}} fragrances to Cikka", body: "{{greeting}}\n\n" + INTRO + " Fragrance is a category our members love to gift and explore, and {{brand}} is a brand we'd like to feature. We're onboarding a few fragrance brands as sellers.\n\n" + PERKS + "\n\n" + CTA + "\n\nThanks," },
     { subject: "Re: Bringing {{brand}} fragrances to Cikka", body: "{{greeting}}\n\nA quick follow-up. Happy to explain how seller onboarding and payouts work for fragrance brands, no commitment.\n\nThanks,\nTeam Cikka" },
     { subject: "Last note from Cikka", body: "{{greeting}}\n\nLast one from me. If you'd like {{brand}} on Cikka, reply any time and we'll pick it up.\n\nThanks,\nTeam Cikka" },
   ] },
@@ -228,21 +232,63 @@ export const TEMPLATES: Record<string, Tpl> = {
 
 const fill = (t: string, brand: string, greeting: string) => t.replace(/{{greeting}}/g, greeting).replace(/{{brand}}/g, brand);
 
-function render(step: number, brandName: string, niche: string, contactName: string | undefined, _unsubUrl?: string) {
+export const CALENDLY_URL = "https://calendly.com/sujal-cikka/30min";
+const REPLY_TO = (process.env.OUTREACH_REPLY_TO || "business@cikka.club").trim();
+const PHONE = "+91 7990318345";
+
+/**
+ * Email-safe (tables + inline CSS) footer: company contact line + a "schedule a meeting" call to action.
+ * It deliberately does NOT repeat a person's name: each email already ends with its own sign-off
+ * (Sujal on the intro, Team Cikka on the follow-ups).
+ */
+export function signatureHtml(logoSrc = "cid:cikka-logo"): string {
+  return `
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin-top:28px;font-family:Arial,Helvetica,sans-serif">
+ <tr><td style="border-top:1px solid #ececf3;padding-top:18px">
+  <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+   <td style="vertical-align:middle;padding-right:14px"><img src="${logoSrc}" width="44" height="44" alt="Cikka" style="display:block;border:0;width:44px;height:44px"></td>
+   <td style="vertical-align:middle;font-size:13px;line-height:1.5;color:#6b6b80">
+    <span style="color:#14142b;font-size:14px;font-weight:700">Sujal</span><br>Founder, Cikka<br>
+    <a href="tel:+917990318345" style="color:#14142b;font-size:14px;font-weight:700;text-decoration:none">${PHONE}</a><br>
+    <a href="${CALENDLY_URL}" target="_blank" style="color:#6d28d9;font-weight:600;text-decoration:none">Schedule a meeting to understand more &rarr;</a>
+   </td>
+  </tr></table>
+ </td></tr>
+ <tr><td style="padding-top:12px;font-size:11.5px;line-height:1.6;color:#9a9ab0">
+  For more business enquiries, email <a href="mailto:business@cikka.club" style="color:#6d28d9;text-decoration:none">business@cikka.club</a> or visit <a href="https://seller.cikka.club" style="color:#6d28d9;text-decoration:none">seller.cikka.club</a>
+ </td></tr>
+</table>`;
+}
+
+let logoCache: Buffer | null | undefined;
+/** Inline (CID) logo so it shows without hosting; null if the file is missing. */
+function logoAttachment() {
+  if (logoCache === undefined) {
+    try { logoCache = readFileSync(path.resolve(process.cwd(), "public/logo.png")); } catch { logoCache = null; }
+  }
+  return logoCache ? [{ filename: "cikka-logo.png", content: logoCache, contentId: "cikka-logo" }] : undefined;
+}
+
+function signatureText(): string {
+  return `--\nSujal\nFounder, Cikka | ${PHONE}\nSchedule a meeting to understand more (30 minutes, no commitment): ${CALENDLY_URL}\nFor more business enquiries, email business@cikka.club or visit seller.cikka.club`;
+}
+
+export function render(step: number, brandName: string, niche: string, contactName: string | undefined, _unsubUrl?: string) {
   const tpl = TEMPLATES[niche] || TEMPLATES.FASHION;
   const st = tpl.steps[Math.min(Math.max(step, 1), 3) - 1];
   const greeting = contactName ? `Hi ${contactName.split(" ")[0]},` : `Hi ${brandName} team,`;
   const body = fill(st.body, brandName, greeting);
-  const footer = `Cikka · +91 7990318345\nFor more business enquiries, email business@cikka.club or visit seller.cikka.club`;
   const esc = (x: string) => x.replace(/&/g, "&amp;").replace(/</g, "&lt;");
-  const html = `<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.6;color:#222">${esc(body).split("\n").map((l) => l ? `<p style="margin:0 0 12px">${l}</p>` : "").join("")}<p style="font-size:12px;color:#888;margin-top:24px">Cikka · <a href="tel:+917990318345" style="color:#888">+91 7990318345</a><br>For more business enquiries, email <a href="mailto:business@cikka.club" style="color:#888">business@cikka.club</a> or visit <a href="https://seller.cikka.club" style="color:#888">seller.cikka.club</a></p></div>`;
-  return { subject: fill(st.subject, brandName, greeting), text: body + "\n\n--\n" + footer, html };
+  const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.6;color:#222">${esc(body).split("\n").map((l) => l ? `<p style="margin:0 0 12px">${l}</p>` : "").join("")}${signatureHtml()}</div>`;
+  const text = body + "\n\n" + signatureText();
+  return { subject: fill(st.subject, brandName, greeting), text, html };
 }
 
 export function getTemplates() {
+  const footerHtml = signatureHtml("/logo.png");
   return Object.entries(TEMPLATES).map(([niche, t]) => ({
-    niche, label: t.label,
-    steps: t.steps.map((st, i) => ({ step: i + 1, when: ["Intro", "Follow-up (day 4)", "Last note (day 9)"][i], subject: fill(st.subject, "{{brand}}", "Hi {{name}},"), body: fill(st.body, "{{brand}}", "Hi {{name}},") })),
+    niche, label: t.label, footerHtml,
+    steps: t.steps.map((st, i) => ({ step: i + 1, when: ["Intro", "Follow-up (day 3)", "Last note (day 6)"][i], subject: fill(st.subject, "{{brand}}", "Hi {{name}},"), body: fill(st.body, "{{brand}}", "Hi {{name}},") })),
   }));
 }
 
@@ -255,7 +301,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
  *  - round-robins across Resend accounts so no single mailbox bursts
  *  - max `maxPerRun` emails, spaced 20-60s apart (looks human, protects reputation)
  *  - at most one email per brand per run, and skips unsubscribed/bounced/replied contacts
- *  - follow-ups only after 4 days (step 2) / 9 days (step 3) with no reply
+ *  - follow-ups only after 3 days (step 2) / 6 days from the first email (step 3) with no reply
  */
 export async function runSendBatch(opts: { maxPerRun?: number; spacing?: boolean } = {}) {
   const senders = loadSenders();
@@ -281,7 +327,7 @@ export async function runSendBatch(opts: { maxPerRun?: number; spacing?: boolean
   for (const c of sentContacts) {
     const last = c.emails[0];
     if (!last || last.step >= 3) continue;
-    const wait = last.step === 1 ? 4 * day : 5 * day;
+    const wait = 3 * day; // step 2 three days after the intro, step 3 three days after step 2 (day 6)
     if (Date.now() - last.sentAt.getTime() >= wait) due.push({ contactId: c.id, step: last.step + 1 });
   }
 
@@ -301,7 +347,7 @@ export async function runSendBatch(opts: { maxPerRun?: number; spacing?: boolean
     try {
       const resend = new Resend(senders[idx].key);
       const { data, error } = await resend.emails.send({
-        from: senders[idx].from, to: contact.email, subject: msg.subject, text: msg.text, html: msg.html,
+        from: senders[idx].from, to: contact.email, subject: msg.subject, text: msg.text, html: msg.html, attachments: logoAttachment(), replyTo: REPLY_TO,
         headers: { "List-Unsubscribe": `<${unsubUrl}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" },
       });
       if (error) throw new Error(error.message);
@@ -387,7 +433,7 @@ export async function sendNow(contactIds: string[]): Promise<{ results: SendNowR
     try {
       const resend = new Resend(senders[idx].key);
       const { data, error } = await resend.emails.send({
-        from: senders[idx].from, to: contact.email, subject: msg.subject, text: msg.text, html: msg.html,
+        from: senders[idx].from, to: contact.email, subject: msg.subject, text: msg.text, html: msg.html, attachments: logoAttachment(), replyTo: REPLY_TO,
         headers: { "List-Unsubscribe": `<${unsubUrl}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" },
       });
       if (error) throw new Error(error.message);
@@ -409,7 +455,7 @@ export const ROLE_GROUPS: Record<string, string[]> = {
   founders: ["FOUNDER", "COFOUNDER", "CEO"],
   partnerships: ["PARTNERSHIPS"],
   marketing: ["MARKETING"],
-  general: ["GENERIC", "TEAM"],
+  general: ["TEAM"],
 };
 
 /** Contacts that have never been emailed, matching the chosen groups. Used by the bulk-send panel. */

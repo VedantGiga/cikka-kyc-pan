@@ -24,10 +24,16 @@ export function TemplatesPage() {
               <div className="chip bg-brand-tint text-brand-700 mb-2">Step {s.step} · {s.when}</div>
               <div className="text-[13px] font-semibold mb-2">{s.subject}</div>
               <pre className="whitespace-pre-wrap font-sans text-[12.5px] text-ink-soft leading-relaxed">{s.body}</pre>
-              <div className="mt-3 pt-3 border-t border-line text-[11px] text-ink-muted">Footer with Cikka's phone number and business contact details is added automatically.</div>
             </Card>
           ))}
         </div>
+      )}
+      {tpl?.footerHtml && (
+        <Card className="mt-4 p-5">
+          <div className="text-[12px] font-semibold text-ink-soft mb-1">Footer added to every email (all 3 steps)</div>
+          <div className="text-[11.5px] text-ink-muted mb-3">Intro → follow-up after 3 days → last note at day 6, only if there's no reply.</div>
+          <div className="max-w-[560px] rounded-xl border border-line bg-white p-5" dangerouslySetInnerHTML={{ __html: tpl.footerHtml }} />
+        </Card>
       )}
     </>
   )

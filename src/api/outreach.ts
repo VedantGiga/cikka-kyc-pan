@@ -20,7 +20,7 @@ export type Founder =FounderLite & { sourceUrl: string | null; brand: Brand; con
 export type ResearchResult = { brandId: string; brand: string; founders: string[]; emails: number }
 export type ScrapeResult = { niche: string; query: string; engine: string; candidates: number; newBrands: number; names: string[] }
 export type ScrapeLog = { id: string; niche: string; query: string; engine: string; candidates: number; newBrands: number; createdAt: string }
-export type Template = { niche: string; label: string; steps: { step: number; when: string; subject: string; body: string }[] }
+export type Template = { niche: string; label: string; footerHtml: string; steps: { step: number; when: string; subject: string; body: string }[] }
 
 export const authApi = {
   login: (email: string, password: string) => api<{ token: string; email: string }>('/auth/login', { method: 'POST', body: { email, password } }),
