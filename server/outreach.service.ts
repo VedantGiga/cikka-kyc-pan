@@ -48,7 +48,7 @@ export async function senderStats() {
 }
 
 // ---------------------------------------------------------------- enrichment (free: crawl the brand's own site)
-const PATHS = ["", "/pages/contact", "/contact", "/contact-us", "/pages/contact-us", "/about", "/about-us", "/pages/about-us", "/pages/our-story", "/our-story", "/pages/team", "/team", "/pages/founders"];
+const PATHS = ["", "/pages/contact", "/contact", "/contact-us", "/pages/contact-us", "/about", "/about-us", "/pages/about-us", "/pages/our-story", "/our-story", "/pages/team", "/team", "/pages/founders", "/partner", "/partners", "/partnership", "/partnerships", "/partner-with-us", "/pages/partner-with-us", "/collaborate", "/collaborations", "/pages/collaborations", "/wholesale", "/pages/wholesale", "/sell-with-us", "/press", "/pages/press", "/media", "/.well-known/security.txt"];
 const EMAIL_RE = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi;
 const JUNK_EMAIL = /(\.(png|jpe?g|gif|svg|webp)$|sentry|wixpress|example\.|your@|name@|user@|@2x)/i;
 const GENERIC_LOCALS = ["hello", "hi", "contact", "care", "wecare", "support", "info", "help", "sales", "orders", "customercare", "customercare", "feedback", "enquiry", "enquiries", "query", "service", "returns", "grievance", "shop", "store", "hey", "namaste", "talk", "admin", "office"];
@@ -62,17 +62,55 @@ function cleanEmail(raw: string): string {
   return e;
 }
 
-async function fetchText(url: string): Promise<string> {
+/** Fetches a page and returns its HTML plus the final URL. Pages that redirect off the brand's own domain are ignored, so every address comes from the exact business. */
+const blocked = new Set<number>();
+async function fetchPage(url: string, domain: string): Promise<{ html: string; url: string }> {
   try {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), 8000);
     const res = await fetch(url, { signal: ctrl.signal, redirect: "follow", headers: { "User-Agent": "Mozilla/5.0 (compatible; CikkaPartnerBot/1.0; +https://cikka.club)" } });
     clearTimeout(t);
-    if (!res.ok) return "";
+    if (res.status >= 500 || res.status === 403 || res.status === 401) { blocked.add(res.status); return { html: "", url }; }
+    const host = new URL(res.url).hostname.replace(/^www\./, "").toLowerCase();
+    const bd = baseDomain(domain);
+    if (!(host === bd || host.endsWith("." + bd))) return { html: "", url };
     const ct = res.headers.get("content-type") || "";
-    if (!ct.includes("text/html")) return "";
-    return (await res.text()).slice(0, 600_000);
-  } catch { return ""; }
+    if (!ct.includes("text/html")) return { html: "", url };
+    return { html: (await res.text()).slice(0, 600_000), url: res.url };
+  } catch { return { html: "", url }; }
+}
+
+/** Same-domain links on a page that are likely to hold contact details (contact, partner, wholesale, team, policies...). */
+const CONTACT_LINK = /contact|reach-?us|get-in-touch|connect|partner|collab|wholesale|bulk|corporate|gifting|distribut|vendor|sell-with|become|press|media|about|team|founder|leadership|story|policies|policy|support|help/i;
+function discoverLinks(html: string, pageUrl: string, domain: string): string[] {
+  const out = new Set<string>();
+  const bd = baseDomain(domain);
+  for (const m of html.matchAll(/<a\b[^>]*?href=["']([^"'#]+)["']/gi)) {
+    try {
+      const u = new URL(m[1].replace(/&amp;/g, "&"), pageUrl);
+      const host = u.hostname.replace(/^www\./, "").toLowerCase();
+      if (!(host === bd || host.endsWith("." + bd))) continue;
+      if (/\.(png|jpe?g|gif|svg|webp|pdf|css|js|xml|ico|zip)$/i.test(u.pathname)) continue;
+      if (!CONTACT_LINK.test(u.pathname)) continue;
+      out.add(`${u.protocol}//${u.host}${u.pathname.replace(/\/$/, "")}`);
+    } catch { /* skip bad href */ }
+  }
+  return [...out];
+}
+
+/** schema.org Organization / ContactPoint emails published in a page's JSON-LD. */
+function jsonLdEmails(html: string): string[] {
+  const out: string[] = [];
+  for (const m of html.matchAll(/<script[^>]*application\/ld\+json[^>]*>([\s\S]*?)<\/script>/gi)) {
+    const walk = (n: any) => {
+      if (!n || typeof n !== "object") return;
+      if (Array.isArray(n)) return n.forEach(walk);
+      if (typeof n.email === "string") out.push(n.email.replace(/^mailto:/i, ""));
+      Object.values(n).forEach(walk);
+    };
+    try { walk(JSON.parse(m[1])); } catch { /* ignore invalid JSON-LD */ }
+  }
+  return out;
 }
 
 /** in.sugarcosmetics.com -> sugarcosmetics.com (brand mailboxes live on the bare domain). */
@@ -114,36 +152,108 @@ export async function hasMx(domain: string): Promise<boolean> {
   } catch { return false; }
 }
 
+// ---------------------------------------------------------------- Google search layer
+const SEARCH_SKIP = /(^|\.)(google|facebook|instagram|twitter|x|linkedin|youtube|pinterest|reddit|quora|wikipedia|whatsapp|amazon|flipkart)\./i;
+export const googleSearchConfigured = () => !!(process.env.GOOGLE_SEARCH_API_KEY && process.env.GOOGLE_SEARCH_CX);
+
+/** One Google search through the official Custom Search JSON API (Google scraping is blocked for bots). Returns result text (titles + snippets) and result URLs. */
+async function webSearch(query: string): Promise<{ text: string; urls: string[]; error?: string }> {
+  if (!googleSearchConfigured()) return { text: "", urls: [], error: "not-configured" };
+  try {
+    const u = new URL("https://www.googleapis.com/customsearch/v1");
+    u.searchParams.set("key", process.env.GOOGLE_SEARCH_API_KEY!);
+    u.searchParams.set("cx", process.env.GOOGLE_SEARCH_CX!);
+    u.searchParams.set("q", query);
+    u.searchParams.set("gl", "in");
+    u.searchParams.set("num", "10");
+    const r = await fetch(u, { signal: AbortSignal.timeout(9000) });
+    if (!r.ok) return { text: "", urls: [], error: r.status === 429 ? "quota" : `http-${r.status}` };
+    const j: any = await r.json();
+    const items: any[] = j.items ?? [];
+    const text = items.map((i) => `${i.title ?? ""} ${i.snippet ?? ""} ${i.link ?? ""} ${JSON.stringify(i.pagemap?.metatags?.[0] ?? {})}`).join(" ");
+    return { text, urls: items.map((i) => String(i.link || "")).filter(Boolean) };
+  } catch { return { text: "", urls: [], error: "network" }; }
+}
+
+let googleError: string | undefined;
+/** Web search for addresses on the brand's own domain, in result snippets and in the top result pages (press, directories, the brand's own pages). */
+async function searchContacts(brandName: string, domain: string, deadline: number): Promise<{ email: string; source: string }[]> {
+  const bd = baseDomain(domain);
+  const out = new Map<string, string>();
+  const take = (blob: string, source: string) => {
+    for (const m of blob.matchAll(EMAIL_RE)) {
+      const email = cleanEmail(m[0]);
+      const edom = email.split("@")[1];
+      if (JUNK_EMAIL.test(email) || NO_REPLY.test(email.split("@")[0]) || !(edom === bd || edom.endsWith("." + bd))) continue;
+      if (!out.has(email)) out.set(email, source);
+    }
+  };
+  const queries = [`"@${bd}"`, `"${bd}" contact email`, `"${brandName}" founder email "@${bd}"`, `"${brandName}" partnership collaboration email "@${bd}"`, `site:${bd} "@${bd}"`];
+  const pages: string[] = [];
+  for (const q of queries) {
+    if (Date.now() > deadline) break;
+    const r = await webSearch(q);
+    if (r.error) { googleError = r.error; if (r.error === "not-configured" || r.error === "quota") break; }
+    take(r.text, `https://www.google.com/search?q=${encodeURIComponent(q)}`);
+    for (const u of r.urls) { try { if (!SEARCH_SKIP.test(new URL(u).hostname) && !pages.includes(u)) pages.push(u); } catch { /* skip */ } }
+  }
+  for (const u of pages.slice(0, 6)) {
+    if (Date.now() > deadline) break;
+    try {
+      const res = await fetch(u, { headers: { "User-Agent": "Mozilla/5.0 (compatible; CikkaPartnerBot/1.0; +https://cikka.club)" }, signal: AbortSignal.timeout(7000), redirect: "follow" });
+      if (res.ok && (res.headers.get("content-type") || "").includes("text/html")) take((await res.text()).slice(0, 400_000).replace(/mailto:/gi, " "), u);
+    } catch { /* ignore unreachable result */ }
+  }
+  return [...out].map(([email, source]) => ({ email, source }));
+}
+
 export async function enrichBrand(brandId: string, maxMs = 20_000) {
   const deadline = Date.now() + maxMs;
   const brand = await prisma.outreachBrand.findUnique({ where: { id: brandId } });
   if (!brand) throw new Error("Brand not found");
-  const found = new Map<string, { role: string; score: number; name?: string }>();
   let phone: string | undefined;
   let instagram: string | undefined;
 
-  for (const p of PATHS) {
+  const found = new Map<string, { role: string; score: number; name?: string; source: string }>();
+  const queue: string[] = PATHS.map((p) => `https://${brand.domain}${p}`);
+  const seen = new Set<string>();
+  const bd = baseDomain(brand.domain);
+  for (let i = 0; i < queue.length && i < 40; i++) {
     if (Date.now() > deadline) break;
-    const html = await fetchText(`https://${brand.domain}${p}`);
+    const target = queue[i];
+    if (seen.has(target)) continue;
+    seen.add(target);
+    const { html, url } = await fetchPage(target, brand.domain);
     if (!html) continue;
+    seen.add(url);
+    // follow contact/partner/about links the site itself exposes (added once, from the first pages)
+    if (i < 3) for (const l of discoverLinks(html, url, brand.domain)) if (!seen.has(l) && !queue.includes(l)) queue.push(l);
     const text = html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
     instagram ||= html.match(/instagram\.com\/([a-z0-9._]{2,30})/i)?.[1];
     phone ||= text.match(/(?:\+91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}/)?.[0];
-    const hay = html.replace(/mailto:/gi, " ") + " " + text;
+    const hay = html.replace(/mailto:/gi, " ") + " " + text + " " + jsonLdEmails(html).join(" ");
     for (const m of hay.matchAll(EMAIL_RE)) {
       const email = cleanEmail(m[0]);
       if (JUNK_EMAIL.test(email) || NO_REPLY.test(email.split("@")[0]) || !/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(email)) continue;
       const edom = email.split("@")[1];
-      // only mailboxes on the brand's own domain (or a public mailbox that sits right beside a founder mention)
-      const bd = baseDomain(brand.domain);
+      // only mailboxes on the brand's own domain
       if (!(edom === bd || edom.endsWith("." + bd))) continue;
       const idx = text.toLowerCase().indexOf(email);
       const near = idx >= 0 ? text.slice(Math.max(0, idx - 120), idx + 120) : "";
-      const c = classify(email, near);
+      const c = { ...classify(email, near), source: url };
       const prev = found.get(email);
       if (!prev || c.score > prev.score) found.set(email, c);
     }
-    if (found.size >= 6) break;
+  }
+
+  // Layer 2: search engines, for brands whose own site hides or blocks contact details
+  let searched = false;
+  if (found.size === 0 || ![...found.values()].some((c) => c.role !== "GENERIC")) {
+    searched = true;
+    googleError = undefined;
+    for (const r of await searchContacts(brand.name, brand.domain, deadline + 12_000).catch(() => [])) {
+      if (!found.has(r.email)) found.set(r.email, { ...classify(r.email, ""), source: r.source });
+    }
   }
 
   const mx = await hasMx(brand.domain);
@@ -152,8 +262,7 @@ export async function enrichBrand(brandId: string, maxMs = 20_000) {
     for (const [email, c] of found) {
       const exists = await prisma.outreachContact.findUnique({ where: { email } });
       if (exists) continue;
-      if (c.role === "GENERIC") continue; // info@, hello@, support@ ... are never saved
-      await prisma.outreachContact.create({ data: { brandId, email, name: c.name, role: c.role, score: c.score, mxValid: true } });
+      await prisma.outreachContact.create({ data: { brandId, email, name: c.name, role: c.role, score: c.score, mxValid: true, sourceUrl: c.source } });
       created++;
     }
   }
@@ -162,13 +271,22 @@ export async function enrichBrand(brandId: string, maxMs = 20_000) {
     where: { id: brandId },
     data: { status: total ? "ENRICHED" : "NO_CONTACT", phone: brand.phone ?? phone, instagram: brand.instagram ?? instagram },
   });
-  return { brandId, contactsFound: created, total };
+  const reason = total ? undefined
+    : blocked.size ? "The brand's website blocks automated visits"
+    : !mx ? "The domain does not accept email"
+    : searched && googleError === "not-configured" ? "Google search is not set up (add GOOGLE_SEARCH_API_KEY and GOOGLE_SEARCH_CX)"
+    : searched && googleError === "quota" ? "Google search daily limit reached; try again tomorrow"
+    : searched && googleError ? `Google search failed (${googleError})`
+    : searched ? "No email address is published on the site or found on Google"
+    : "No email address found on the site";
+  blocked.clear();
+  return { brandId, contactsFound: created, total, reason };
 }
 
 /** Looks up contacts for NEW brands (6 at a time) and stops starting new brands once `budgetMs` is used (serverless time limit). */
-export async function enrichPending(limit = 10, budgetMs = 40_000) {
+export async function enrichPending(limit = 10, budgetMs = 40_000, retryNoContact = false) {
   const end = Date.now() + budgetMs;
-  const brands = await prisma.outreachBrand.findMany({ where: { status: "NEW" }, take: limit, orderBy: { createdAt: "asc" } });
+  const brands = await prisma.outreachBrand.findMany({ where: { status: { in: retryNoContact ? ["NEW", "NO_CONTACT"] : ["NEW"] } }, take: limit, orderBy: { createdAt: "asc" } });
   const out: unknown[] = [];
   let i = 0;
   await Promise.all(Array.from({ length: Math.min(6, brands.length) }, async () => {
@@ -458,17 +576,90 @@ export const ROLE_GROUPS: Record<string, string[]> = {
   general: ["TEAM"],
 };
 
+export interface BulkCandidate {
+  id: string;
+  email: string;
+  name: string | null;
+  role: string;
+  brandName: string;
+  niche: string;
+}
+
 /** Contacts that have never been emailed, matching the chosen groups. Used by the bulk-send panel. */
-export async function bulkCandidates(groups: string[], niche?: string): Promise<string[]> {
+export async function bulkCandidateList(groups: string[], niche?: string): Promise<BulkCandidate[]> {
   const roles = groups.flatMap((g) => ROLE_GROUPS[g] ?? []);
   if (!roles.length) return [];
   const params: unknown[] = [roles];
   let nicheSql = "";
   if (niche) { params.push(niche); nicheSql = `AND b."niche" = $2`; }
   const r = await sql(
-    `SELECT c."id" FROM outreach_contacts c JOIN outreach_brands b ON b."id" = c."brandId"
+    `SELECT c."id", c."email", c."name", c."role", b."name" AS "brandName", b."niche"
+     FROM outreach_contacts c JOIN outreach_brands b ON b."id" = c."brandId"
      WHERE c."kind" = 'PUBLISHED' AND c."status" IN ('NEW','APPROVED') AND c."role" = ANY($1) AND b."source" <> 'test'
        AND NOT EXISTS (SELECT 1 FROM outreach_emails e WHERE e."contactId" = c."id" AND e."status" <> 'FAILED') ${nicheSql}
      ORDER BY c."score" DESC, c."createdAt" ASC`, params);
-  return r.rows.map((x: any) => x.id);
+  return r.rows as BulkCandidate[];
+}
+
+export async function bulkCandidates(groups: string[], niche?: string): Promise<string[]> {
+  const rows = await bulkCandidateList(groups, niche);
+  return rows.map((x) => x.id);
+}
+
+export interface SentEmailRow {
+  id: string;
+  step: number;
+  senderIdx: number;
+  status: string;
+  error: string | null;
+  sentAt: string;
+  contactId: string;
+  email: string;
+  contactName: string | null;
+  role: string;
+  brandId: string;
+  brandName: string;
+  domain: string;
+  niche: string;
+}
+
+/** Paginated list of all emails sent to brands, newest first. */
+export async function sentEmails(opts: { page?: number; pageSize?: number; q?: string; niche?: string; status?: string }) {
+  const page = Math.max(1, Number(opts.page) || 1);
+  const pageSize = Math.min(100, Math.max(10, Number(opts.pageSize) || 25));
+  const conds: string[] = [];
+  const params: unknown[] = [];
+  const add = (clause: string, val: unknown) => { params.push(val); return clause.replace("$?", `$${params.length}`); };
+  if (opts.niche) conds.push(add(`b."niche" = $?`, opts.niche));
+  if (opts.status) conds.push(add(`e."status" = $?`, opts.status));
+  if (opts.q?.trim()) {
+    const like = `%${opts.q.trim().toLowerCase()}%`;
+    params.push(like);
+    const p = `$${params.length}`;
+    conds.push(`(LOWER(b."name") LIKE ${p} OR LOWER(b."domain") LIKE ${p} OR LOWER(c."email") LIKE ${p} OR LOWER(COALESCE(c."name", '')) LIKE ${p})`);
+  }
+  const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
+  const [rows, count] = await Promise.all([
+    sql(
+      `SELECT e."id", e."step", e."senderIdx", e."status", e."error", e."sentAt",
+              c."id" AS "contactId", c."email", c."name" AS "contactName", c."role",
+              b."id" AS "brandId", b."name" AS "brandName", b."domain", b."niche"
+       FROM outreach_emails e
+       JOIN outreach_contacts c ON c."id" = e."contactId"
+       JOIN outreach_brands b ON b."id" = c."brandId"
+       ${where}
+       ORDER BY e."sentAt" DESC
+       LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
+      params,
+    ),
+    sql(
+      `SELECT COUNT(*)::int AS n
+       FROM outreach_emails e
+       JOIN outreach_contacts c ON c."id" = e."contactId"
+       JOIN outreach_brands b ON b."id" = c."brandId"
+       ${where}`,
+      params,
+    ),
+  ]);
+  return { items: rows.rows as SentEmailRow[], total: count.rows[0].n as number, page, pageSize };
 }

@@ -38,7 +38,12 @@ export function useOutreachActions() {
   })
   const enrich = useMutation({
     mutationFn: (brandId?: string) => outreachApi.enrich(brandId),
-    onSuccess: () => { toast.success('Contact search finished'); refresh() },
+    onSuccess: (r: any) => {
+      if (r?.reason) toast.info(`No contact found: ${r.reason}`)
+      else if (r?.total != null) toast.success(`Found ${r.total} contact(s) for this brand`)
+      else toast.success('Contact search finished')
+      refresh()
+    },
     onError: fail,
   })
   const research = useMutation({

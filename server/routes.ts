@@ -175,7 +175,7 @@ outreachAdmin.post("/brands/import", asyncHandler(async (req, res) => {
 
 outreachAdmin.post("/enrich", asyncHandler(async (req, res) => {
   const id = req.body?.brandId as string | undefined;
-  res.json(id ? await svc.enrichBrand(id) : { results: await svc.enrichPending(Math.min(Number(req.body?.limit) || 30, 60), 45_000) });
+  res.json(id ? await svc.enrichBrand(id) : { results: await svc.enrichPending(Math.min(Number(req.body?.limit) || 30, 60), 45_000, true) });
 }));
 
 outreachAdmin.patch("/contacts/:id", asyncHandler(async (req, res) => {
@@ -204,12 +204,21 @@ outreachAdmin.post("/send-bulk", asyncHandler(async (req, res) => {
   const niche = typeof req.body?.niche === "string" && req.body.niche ? req.body.niche : undefined;
   const ids = await svc.bulkCandidates(groups, niche);
   const capacity = (await svc.senderStats()).reduce((a, s) => a + s.remaining, 0);
-  if (req.body?.dryRun) { res.json({ matched: ids.length, capacity }); return; }
+  if (req.body?.dryRun) {
+    const contacts = await svc.bulkCandidateList(groups, niche);
+    res.json({ matched: contacts.length, capacity, contacts });
+    return;
+  }
   const want = Math.min(Number(req.body?.limit) || 25, 25, capacity);
   if (want <= 0) { res.json({ matched: ids.length, capacity, sent: 0, failed: 0, reason: capacity <= 0 ? "Daily sending limit reached. Sending resumes tomorrow." : undefined }); return; }
   const out = await svc.sendNow(ids.slice(0, want));
   const sent = out.results.filter((r) => r.ok).length;
   res.json({ matched: ids.length - sent, capacity: capacity - sent, sent, failed: out.results.length - sent, reason: out.reason, errors: out.results.filter((r) => !r.ok).slice(0, 3).map((r) => `${r.email}: ${r.error}`) });
+}));
+
+outreachAdmin.get("/sent-emails", asyncHandler(async (req, res) => {
+  const { page, pageSize, q, niche, status } = req.query as Record<string, string | undefined>;
+  res.json(await svc.sentEmails({ page: Number(page) || 1, pageSize: Number(pageSize) || 25, q, niche, status }));
 }));
 
 outreachAdmin.post("/send-batch", asyncHandler(async (req, res) => {

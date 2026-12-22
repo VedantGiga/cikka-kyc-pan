@@ -79,6 +79,11 @@ CREATE TABLE IF NOT EXISTS outreach_founders (
 );
 CREATE INDEX IF NOT EXISTS outreach_founders_brand_idx ON outreach_founders("brandId");
 
-ALTER TABLE outreach_contacts ADD COLUMN IF NOT EXISTS "kind" TEXT NOT NULL DEFAULT 'PUBLISHED'; -- PUBLISHED | PATTERN | GUESSED
+ALTER TABLE outreach_contacts ADD COLUMN IF NOT EXISTS "kind" TEXT NOT NULL DEFAULT 'PUBLISHED'; -- PUBLISHED only: addresses the brand itself publishes
 ALTER TABLE outreach_contacts ADD COLUMN IF NOT EXISTS "founderId" TEXT REFERENCES outreach_founders("id") ON DELETE SET NULL;
 CREATE INDEX IF NOT EXISTS outreach_contacts_founder_idx ON outreach_contacts("founderId");
+
+-- Where each address was found (exact page URL), so it can be verified by hand.
+ALTER TABLE outreach_contacts ADD COLUMN IF NOT EXISTS "sourceUrl" TEXT;
+-- Guessed (founder@/partnerships@/first.last@) addresses were removed: only published addresses are kept.
+DELETE FROM outreach_contacts WHERE "kind" = 'INFERRED';
