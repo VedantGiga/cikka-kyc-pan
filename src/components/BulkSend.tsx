@@ -1,9 +1,9 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Loader2, Send } from 'lucide-react'
+import { List, Loader2, Send } from 'lucide-react'
 import { NICHES, NICHE_LABEL, outreachApi } from '../api/outreach'
 import { errMsg } from '../api/errors'
-import { Card } from './ui/primitives'
+import { Card, Modal } from './ui/primitives'
 import { useToast } from './ui/Toast'
 
 const GROUPS = [
@@ -21,8 +21,10 @@ export function BulkSend() {
   const [niche, setNiche] = useState('')
   const [running, setRunning] = useState(false)
   const [done, setDone] = useState(0)
+  const [listOpen, setListOpen] = useState(false)
   const preview = useQuery({ queryKey: ['bulk-preview', groups, niche], queryFn: () => outreachApi.sendBulk(groups, niche, true), enabled: groups.length > 0 })
   const toggle = (k: string) => setGroups((g) => (g.includes(k) ? g.filter((x) => x !== k) : [...g, k]))
+  const contacts = preview.data?.contacts ?? []
   const matched = preview.data?.matched ?? 0
   const capacity = preview.data?.capacity ?? 0
   const willSend = Math.min(matched, capacity)
@@ -63,12 +65,46 @@ export function BulkSend() {
         ))}
         <select className="input h-9 w-36" value={niche} onChange={(e) => setNiche(e.target.value)} aria-label="Niche"><option value="">All niches</option>{NICHES.map((n) => <option key={n} value={n}>{NICHE_LABEL[n]}</option>)}</select>
       </div>
-      <div className="flex items-center gap-3 text-[12.5px] text-ink-soft">
+      <div className="flex flex-wrap items-center gap-3 text-[12.5px] text-ink-soft">
         <button className="btn-primary h-9" disabled={running || !groups.length || willSend <= 0} onClick={go}>
           {running ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />} {running ? `Sending… ${done}` : `Send to ${willSend}`}
         </button>
+        <button
+          type="button"
+          className="btn-ghost h-9 border border-line"
+          disabled={preview.isLoading || !groups.length || matched <= 0}
+          onClick={() => setListOpen(true)}
+        >
+          <List className="h-4 w-4" /> View list ({matched})
+        </button>
         <span>{preview.isLoading ? 'Counting…' : `${matched} matching contacts · ${capacity} sends left today`}{matched > capacity ? ` · only ${capacity} will go out, the rest stay for tomorrow` : ''}{capacity <= 0 ? ' · daily limit reached, nothing will be sent' : ''}</span>
       </div>
+
+      <Modal open={listOpen} onClose={() => setListOpen(false)} title={`Bulk email recipients (${contacts.length})`} width="max-w-2xl">
+        <p className="text-[12.5px] text-ink-soft mb-3">
+          {willSend > 0
+            ? `Showing ${contacts.length} matching contact${contacts.length === 1 ? '' : 's'}. The first ${willSend} will be emailed now.`
+            : `Showing ${contacts.length} matching contact${contacts.length === 1 ? '' : 's'} (daily limit reached).`}
+        </p>
+        <div className="max-h-[55vh] overflow-y-auto border border-line rounded-xl divide-y divide-line">
+          {contacts.map((c, idx) => (
+            <div key={c.id} className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-[12.5px]">
+              <div className="min-w-0">
+                <div className="font-medium text-ink truncate">
+                  {c.email}
+                  {c.name ? <span className="text-ink-soft font-normal"> · {c.name}</span> : null}
+                </div>
+                <div className="text-[11.5px] text-ink-soft truncate">
+                  {c.brandName} · {c.role}{c.niche ? ` · ${NICHE_LABEL[c.niche as keyof typeof NICHE_LABEL] ?? c.niche}` : ''}
+                </div>
+              </div>
+              <span className={`shrink-0 px-2 py-0.5 rounded-full text-[11px] font-medium ${idx < willSend ? 'bg-brand-tint text-brand' : 'bg-zinc-100 text-ink-soft'}`}>
+                {idx < willSend ? 'Today' : 'Tomorrow'}
+              </span>
+            </div>
+          ))}
+        </div>
+      </Modal>
     </Card>
   )
 }

@@ -120,7 +120,7 @@ export function BrandsPage() {
                     <td className="td space-y-1">{b.contacts.length ? b.contacts.map((c) => (
                       <div key={c.id} className="flex items-center gap-2 text-[12px]">
                         <input type="checkbox" className="h-3.5 w-3.5 accent-[#7c3aed]" disabled={blocked(c.status)} checked={sel.has(c.id)} onChange={() => toggle(c.id)} aria-label={`Select ${c.email}`} />
-                        <span className="truncate max-w-[220px]">{c.email}</span><span className="text-ink-soft">{c.name ? `${c.name} · ` : ''}{c.role.toLowerCase()}</span>
+                        <span className="truncate max-w-[220px]">{c.email}</span><span className="text-ink-soft">{c.name ? `${c.name} · ` : ''}{c.role.toLowerCase()}</span>{c.sourceUrl ? <a href={c.sourceUrl} target="_blank" rel="noreferrer" title={`Found on ${c.sourceUrl}`} className="chip bg-emerald-50 text-emerald-700">source</a> : null}
                         {c.status === 'NEW' || c.status === 'REJECTED' ? (<>
                           <button title="Send email now" disabled={sendOne.isPending} onClick={() => window.confirm(`Send an email to ${c.email} now?`) && sendOne.mutate(c.id)}><Send className="h-3.5 w-3.5 text-brand" /></button>
                           <button title="Approve" onClick={() => contactM.mutate({ id: c.id, status: 'APPROVED' })}><Check className="h-4 w-4 text-emerald-600" /></button>

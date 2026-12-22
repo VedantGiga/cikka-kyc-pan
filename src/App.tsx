@@ -6,6 +6,7 @@ import { DashboardPage } from './pages/DashboardPage'
 import { BrandsPage } from './pages/BrandsPage'
 import { FoundersPage } from './pages/FoundersPage'
 import { TemplatesPage } from './pages/TemplatesPage'
+import { SentEmailsPage } from './pages/SentEmailsPage'
 import { Logo } from './components/layout/Logo'
 import { Skeleton } from './components/ui/primitives'
 
@@ -32,6 +33,7 @@ export default function App() {
           <Route index element={<DashboardPage />} />
           <Route path="brands" element={<BrandsPage />} />
           <Route path="founders" element={<FoundersPage />} />
+          <Route path="sent" element={<SentEmailsPage />} />
           <Route path="templates" element={<TemplatesPage />} />
           <Route path="*" element={<NotFound />} />
         </Route>

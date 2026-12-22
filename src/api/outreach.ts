@@ -3,7 +3,7 @@ import { api } from './client'
 export const NICHES = ['COSMETICS', 'FASHION', 'SHOES', 'BAGS', 'PERFUME'] as const
 export const NICHE_LABEL: Record<string, string> = { COSMETICS: 'Cosmetics', FASHION: 'Fashion', SHOES: 'Shoes', BAGS: 'Bags', PERFUME: 'Perfume' }
 
-export type Contact = { id: string; email: string; name: string | null; role: string; score: number; status: string; kind: 'PUBLISHED'; founderId: string | null }
+export type Contact = { id: string; email: string; name: string | null; role: string; score: number; status: string; kind: 'PUBLISHED'; sourceUrl: string | null; founderId: string | null }
 export type FounderLite = { id: string; name: string; title: string; confidence: number; sources: string }
 export type Brand = { id: string; name: string; domain: string; website: string; niche: string; status: string; source: string; phone: string | null; instagram: string | null; createdAt: string; contacts: Contact[]; founders?: FounderLite[] }
 export type Overview = {
@@ -21,6 +21,7 @@ export type ResearchResult = { brandId: string; brand: string; founders: string[
 export type ScrapeResult = { niche: string; query: string; engine: string; candidates: number; newBrands: number; names: string[] }
 export type ScrapeLog = { id: string; niche: string; query: string; engine: string; candidates: number; newBrands: number; createdAt: string }
 export type Template = { niche: string; label: string; footerHtml: string; steps: { step: number; when: string; subject: string; body: string }[] }
+export type SentEmail = { id: string; step: number; senderIdx: number; status: string; error: string | null; sentAt: string; contactId: string; email: string; contactName: string | null; role: string; brandId: string; brandName: string; domain: string; niche: string }
 
 export const authApi = {
   login: (email: string, password: string) => api<{ token: string; email: string }>('/auth/login', { method: 'POST', body: { email, password } }),
@@ -39,7 +40,7 @@ export const outreachApi = {
   enrich: (brandId?: string) => api('/enrich', { method: 'POST', body: brandId ? { brandId } : { limit: 40 } }),
   sendBatch: () => api<{ sent: number; failed?: number; reason?: string }>('/send-batch', { method: 'POST', body: { limit: 5 } }),
   sendNow: (contactIds: string[]) => api<{ results: { contactId: string; email: string; ok: boolean; step?: number; error?: string }[]; reason?: string }>('/send-now', { method: 'POST', body: { contactIds } }),
-  sendBulk: (groups: string[], niche: string, dryRun: boolean) => api<{ matched: number; capacity: number; sent?: number; failed?: number; reason?: string; errors?: string[] }>('/send-bulk', { method: 'POST', body: { groups, niche, dryRun } }),
+  sendBulk: (groups: string[], niche: string, dryRun: boolean) => api<{ matched: number; capacity: number; contacts?: { id: string; email: string; name: string | null; role: string; brandName: string; niche: string }[]; sent?: number; failed?: number; reason?: string; errors?: string[] }>('/send-bulk', { method: 'POST', body: { groups, niche, dryRun } }),
   setContact: (id: string, status: string) => api(`/contacts/${id}`, { method: 'PATCH', body: { status } }),
   setBrand: (id: string, status: string) => api(`/brands/${id}`, { method: 'PATCH', body: { status } }),
   research: (limit = 12, brandId?: string) => api<{ results: ResearchResult[] }>('/research', { method: 'POST', body: brandId ? { brandId } : { limit } }),
@@ -53,4 +54,9 @@ export const outreachApi = {
   },
   setFlags: (b: { scraperEnabled?: boolean; senderEnabled?: boolean }) => api<Overview['flags']>('/settings', { method: 'PATCH', body: b }),
   templates: () => api<{ items: Template[] }>('/templates'),
+  sentEmails: (f: { page?: number; pageSize?: number; q?: string; niche?: string; status?: string }) => {
+    const p = new URLSearchParams()
+    Object.entries(f).forEach(([k, v]) => { if (v) p.set(k, String(v)) })
+    return api<{ items: SentEmail[]; total: number; page: number; pageSize: number }>(`/sent-emails${p.toString() ? `?${p}` : ''}`)
+  },
 }
