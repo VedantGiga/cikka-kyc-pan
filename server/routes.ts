@@ -200,6 +200,7 @@ outreachAdmin.get("/sequences", asyncHandler(async (req, res) => {
   const { page, pageSize, q, state } = req.query as Record<string, string | undefined>;
   res.json(await svc.sequences({ page: Number(page) || 1, pageSize: Math.min(Number(pageSize) || 25, 100), q, state }));
 }));
+outreachAdmin.get("/replies", asyncHandler(async (_req, res) => { res.json({ items: await svc.listReplies() }); }));
 outreachAdmin.get("/suppressions", asyncHandler(async (_req, res) => { res.json({ items: await svc.listSuppressions() }); }));
 outreachAdmin.post("/pause", asyncHandler(async (req, res) => {
   try { res.json(await svc.pauseTarget(String(req.body?.target || ""), req.body?.note)); } catch (e: any) { res.status(400).json({ error: e.message }); }

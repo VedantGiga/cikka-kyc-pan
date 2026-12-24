@@ -6,6 +6,6 @@ export const NAV: NavItem[] = [
   { to: '/brands', label: 'Brands & Contacts', icon: Store },
   { to: '/founders', label: 'Founders', icon: UserSearch },
   { to: '/sent', label: 'Sent Emails', icon: Send },
-  { to: '/replies', label: 'Replies & Follow-ups', icon: PauseCircle },
+  { to: '/replies', label: 'Replies', icon: PauseCircle },
   { to: '/templates', label: 'Email Templates', icon: Mail },
 ]
