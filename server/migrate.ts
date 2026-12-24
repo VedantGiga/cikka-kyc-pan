@@ -1,3 +1,4 @@
+import "./dev-dns.js";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { sql } from "./db.js";

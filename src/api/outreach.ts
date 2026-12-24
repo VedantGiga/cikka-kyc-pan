@@ -28,6 +28,7 @@ export const authApi = {
   me: () => api<{ email: string }>('/auth/me'),
 }
 export type SequenceRow = { id: string; email: string; name: string | null; contactStatus: string; brandId: string; brandName: string; domain: string; brandStatus: string; paused: boolean; step: number; lastSentAt: string; nextFollowUpAt: string | null }
+export type ReplyRow = { id: string; email: string; step: number; subject: string | null; fromEmail: string | null; source: 'auto' | 'manual'; createdAt: string; contactName: string | null; brandId: string; brandName: string; domain: string; suppressionId: string | null }
 export type Suppression = { id: string; kind: 'EMAIL' | 'DOMAIN'; value: string; reason: string; note: string | null; createdAt: string }
 
 export const outreachApi = {
@@ -37,6 +38,7 @@ export const outreachApi = {
     return api<{ items: SequenceRow[]; total: number; page: number; pageSize: number }>(`/sequences?${p}`)
   },
   checkReplies: () => api<{ scanned?: number; paused?: string[]; skipped?: string }>('/check-replies', { method: 'POST' }),
+  replies: () => api<{ items: ReplyRow[] }>('/replies'),
   suppressions: () => api<{ items: Suppression[] }>('/suppressions'),
   pause: (target: string, note?: string) => api<{ kind: string; value: string; contactsPaused: number }>('/pause', { method: 'POST', body: { target, note } }),
   resume: (id: string) => api<{ resumed: number }>(`/resume/${id}`, { method: 'POST' }),
