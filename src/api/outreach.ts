@@ -27,7 +27,19 @@ export const authApi = {
   login: (email: string, password: string) => api<{ token: string; email: string }>('/auth/login', { method: 'POST', body: { email, password } }),
   me: () => api<{ email: string }>('/auth/me'),
 }
+export type SequenceRow = { id: string; email: string; name: string | null; contactStatus: string; brandId: string; brandName: string; domain: string; brandStatus: string; paused: boolean; step: number; lastSentAt: string; nextFollowUpAt: string | null }
+export type Suppression = { id: string; kind: 'EMAIL' | 'DOMAIN'; value: string; reason: string; note: string | null; createdAt: string }
+
 export const outreachApi = {
+  sequences: (f: { page?: number; q?: string; state?: string }) => {
+    const p = new URLSearchParams()
+    Object.entries(f).forEach(([k, v]) => { if (v) p.set(k, String(v)) })
+    return api<{ items: SequenceRow[]; total: number; page: number; pageSize: number }>(`/sequences?${p}`)
+  },
+  checkReplies: () => api<{ scanned?: number; paused?: string[]; skipped?: string }>('/check-replies', { method: 'POST' }),
+  suppressions: () => api<{ items: Suppression[] }>('/suppressions'),
+  pause: (target: string, note?: string) => api<{ kind: string; value: string; contactsPaused: number }>('/pause', { method: 'POST', body: { target, note } }),
+  resume: (id: string) => api<{ resumed: number }>(`/resume/${id}`, { method: 'POST' }),
   overview: () => api<Overview>('/overview'),
   brands: (f: BrandQuery) => {
     const p = new URLSearchParams()

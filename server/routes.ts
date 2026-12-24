@@ -189,8 +189,22 @@ outreachAdmin.patch("/contacts/:id", asyncHandler(async (req, res) => {
 outreachAdmin.patch("/brands/:id", asyncHandler(async (req, res) => {
   const status = String(req.body?.status || "");
   if (!["REPLIED", "ONBOARDED", "REJECTED", "NEW"].includes(status)) { res.status(400).json({ error: "Bad status" }); return; }
-  res.json({ brand: await prisma.outreachBrand.update({ where: { id: String(req.params.id) }, data: { status } }) });
+  const brand = await prisma.outreachBrand.update({ where: { id: String(req.params.id) }, data: { status } });
+  // a brand that replied / onboarded / was rejected must stop all follow-ups to its contacts too
+  if (status === "REPLIED" || status === "ONBOARDED") await sql(`UPDATE outreach_contacts SET "status"='REPLIED' WHERE "brandId"=$1 AND "status" IN ('NEW','APPROVED','SENT')`, [brand.id]);
+  if (status === "REJECTED") await sql(`UPDATE outreach_contacts SET "status"='REJECTED' WHERE "brandId"=$1 AND "status" IN ('NEW','APPROVED','SENT')`, [brand.id]);
+  res.json({ brand });
 }));
+
+outreachAdmin.get("/sequences", asyncHandler(async (req, res) => {
+  const { page, pageSize, q, state } = req.query as Record<string, string | undefined>;
+  res.json(await svc.sequences({ page: Number(page) || 1, pageSize: Math.min(Number(pageSize) || 25, 100), q, state }));
+}));
+outreachAdmin.get("/suppressions", asyncHandler(async (_req, res) => { res.json({ items: await svc.listSuppressions() }); }));
+outreachAdmin.post("/pause", asyncHandler(async (req, res) => {
+  try { res.json(await svc.pauseTarget(String(req.body?.target || ""), req.body?.note)); } catch (e: any) { res.status(400).json({ error: e.message }); }
+}));
+outreachAdmin.post("/resume/:id", asyncHandler(async (req, res) => { res.json(await svc.resumeTarget(String(req.params.id))); }));
 
 outreachAdmin.post("/send-now", asyncHandler(async (req, res) => {
   const ids = Array.isArray(req.body?.contactIds) ? req.body.contactIds.filter((x: unknown) => typeof x === "string") : [];
@@ -224,4 +238,9 @@ outreachAdmin.get("/sent-emails", asyncHandler(async (req, res) => {
 outreachAdmin.post("/send-batch", asyncHandler(async (req, res) => {
   // manual trigger: small batch, no artificial spacing so the request returns quickly
   res.json(await svc.runSendBatch({ maxPerRun: Math.min(Number(req.body?.limit) || 5, 10), spacing: false }));
+}));
+
+outreachAdmin.post("/check-replies", asyncHandler(async (_req, res) => {
+  const { detectReplies } = await import("./reply-detector.js");
+  try { res.json(await detectReplies(40_000)); } catch (e: any) { res.status(502).json({ error: `Mailbox check failed: ${e.message}` }); }
 }));

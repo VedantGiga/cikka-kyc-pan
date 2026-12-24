@@ -459,6 +459,7 @@ export async function runSendBatch(opts: { maxPerRun?: number; spacing?: boolean
 
     const contact = await prisma.outreachContact.findUnique({ where: { id: job.contactId }, include: { brand: true } });
     if (!contact || contact.kind !== "PUBLISHED" || ["BOUNCED", "COMPLAINED", "UNSUBSCRIBED", "REPLIED", "REJECTED"].includes(contact.status)) continue;
+    if (await pauseReason(contact.email, contact.brand)) continue;
 
     const unsubUrl = `${base}/api/outreach/unsubscribe/${contact.unsubToken}`;
     const msg = render(job.step, contact.brand.name, contact.brand.niche, contact.name ?? undefined, unsubUrl);
@@ -536,7 +537,8 @@ export async function sendNow(contactIds: string[]): Promise<{ results: SendNowR
     if (!contact) { results.push({ contactId: id, email: "?", ok: false, error: "Contact not found" }); continue; }
     const fail = (error: string) => results.push({ contactId: id, email: contact.email, ok: false, error });
     if (contact.kind !== "PUBLISHED") { fail("Not a published address (guessed addresses are never sent)"); continue; }
-    if (["BOUNCED", "COMPLAINED", "UNSUBSCRIBED"].includes(contact.status)) { fail(`Suppressed (${contact.status.toLowerCase()})`); continue; }
+    if (["BOUNCED", "COMPLAINED", "UNSUBSCRIBED", "REPLIED", "REJECTED"].includes(contact.status)) { fail(`Suppressed (${contact.status.toLowerCase()})`); continue; }
+    { const why = await pauseReason(contact.email, contact.brand); if (why) { fail(`Paused (${why})`); continue; } }
     // the internal test company can be emailed repeatedly; it always gets the first email
     const step = contact.brand.source === "test" ? 1 : (contact.emails[0]?.step ?? 0) + 1;
     if (step > 3) { fail("All 3 emails already sent"); continue; }
@@ -662,4 +664,67 @@ export async function sentEmails(opts: { page?: number; pageSize?: number; q?: s
     ),
   ]);
   return { items: rows.rows as SentEmailRow[], total: count.rows[0].n as number, page, pageSize };
+}
+
+
+// ---------------------------------------------------------------- replies / pause
+const STOP_BRAND = ["REPLIED", "ONBOARDED", "REJECTED"];
+
+/** Why this address must not be emailed (reply / manual pause), or null when it is free to contact. */
+export async function pauseReason(email: string, brand: { status: string; domain: string }): Promise<string | null> {
+  if (STOP_BRAND.includes(brand.status)) return `brand ${brand.status.toLowerCase()}`;
+  const e = email.toLowerCase(), d = e.split("@")[1] ?? "";
+  const r = await sql(`SELECT kind FROM outreach_suppressions WHERE ("kind"='EMAIL' AND "value"=$1) OR ("kind"='DOMAIN' AND "value" = ANY($2))`, [e, [d, brand.domain.toLowerCase()]]);
+  return r.rows.length ? `${r.rows[0].kind.toLowerCase()} on do-not-contact list` : null;
+}
+
+function normTarget(raw: string) {
+  const v = raw.trim().toLowerCase().replace(/^mailto:/, "").replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "");
+  if (!v) throw new Error("Enter an email or domain");
+  if (v.includes("@")) { if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v)) throw new Error("Invalid email"); return { kind: "EMAIL" as const, value: v }; }
+  if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(v)) throw new Error("Invalid domain");
+  return { kind: "DOMAIN" as const, value: v };
+}
+
+/** Pause all follow-ups for an email (or a whole domain): adds to the do-not-contact list and marks matching contacts/brands REPLIED. */
+export async function pauseTarget(raw: string, note?: string) {
+  const t = normTarget(raw);
+  await sql(`INSERT INTO outreach_suppressions ("kind","value","reason","note") VALUES ($1,$2,'REPLIED',$3) ON CONFLICT ("kind","value") DO UPDATE SET "note"=EXCLUDED."note"`, [t.kind, t.value, note?.slice(0, 300) || null]);
+  const cond = t.kind === "EMAIL" ? `c."email" = $1` : `(lower(split_part(c."email",'@',2)) = $1 OR b."domain" = $1)`;
+  const hit = await sql(`UPDATE outreach_contacts c SET "status"='REPLIED' FROM outreach_brands b WHERE b."id"=c."brandId" AND ${cond} AND c."status" IN ('NEW','APPROVED','SENT') RETURNING c."brandId"`, [t.value]);
+  const brandIds = [...new Set(hit.rows.map((r: any) => r.brandId))];
+  if (brandIds.length) await sql(`UPDATE outreach_brands SET "status"='REPLIED', "updatedAt"=now() WHERE "id" = ANY($1) AND "status" NOT IN ('ONBOARDED')`, [brandIds]);
+  return { ...t, contactsPaused: hit.rows.length };
+}
+
+export async function resumeTarget(id: string) {
+  const r = await sql(`DELETE FROM outreach_suppressions WHERE "id"=$1 RETURNING "kind","value"`, [id]);
+  const t = r.rows[0]; if (!t) return { resumed: 0 };
+  const cond = t.kind === "EMAIL" ? `c."email" = $1` : `(lower(split_part(c."email",'@',2)) = $1 OR b."domain" = $1)`;
+  const hit = await sql(`UPDATE outreach_contacts c SET "status" = CASE WHEN EXISTS (SELECT 1 FROM outreach_emails e WHERE e."contactId"=c."id" AND e."status"<>'FAILED') THEN 'SENT' ELSE 'APPROVED' END FROM outreach_brands b WHERE b."id"=c."brandId" AND ${cond} AND c."status"='REPLIED' RETURNING c."brandId"`, [t.value]);
+  const brandIds = [...new Set(hit.rows.map((x: any) => x.brandId))];
+  if (brandIds.length) await sql(`UPDATE outreach_brands SET "status"='EMAILED', "updatedAt"=now() WHERE "id" = ANY($1) AND "status"='REPLIED'`, [brandIds]);
+  return { resumed: hit.rows.length };
+}
+
+export async function listSuppressions() {
+  return (await sql(`SELECT "id","kind","value","reason","note","createdAt" FROM outreach_suppressions ORDER BY "createdAt" DESC LIMIT 500`)).rows;
+}
+
+/** Contacts that have been emailed, with sequence progress and next follow-up date. */
+export async function sequences(opts: { q?: string; state?: string; page: number; pageSize: number }) {
+  const params: any[] = []; const where: string[] = [`EXISTS (SELECT 1 FROM outreach_emails x WHERE x."contactId"=c."id" AND x."status"<>'FAILED')`];
+  if (opts.q) { params.push(`%${opts.q.toLowerCase()}%`); where.push(`(lower(c."email") LIKE $${params.length} OR lower(b."name") LIKE $${params.length} OR b."domain" LIKE $${params.length})`); }
+  const paused = `(c."status" IN ('REPLIED','REJECTED') OR b."status" IN ('REPLIED','ONBOARDED','REJECTED') OR EXISTS (SELECT 1 FROM outreach_suppressions s WHERE (s."kind"='EMAIL' AND s."value"=lower(c."email")) OR (s."kind"='DOMAIN' AND s."value" IN (lower(split_part(c."email",'@',2)), b."domain"))))`;
+  if (opts.state === "paused") where.push(paused); else if (opts.state === "active") where.push(`NOT ${paused}`, `c."status" = 'SENT'`);
+  const from = `FROM outreach_contacts c JOIN outreach_brands b ON b."id"=c."brandId" WHERE ${where.join(" AND ")}`;
+  const total = (await sql(`SELECT count(*)::int n ${from}`, params)).rows[0].n;
+  const off = (opts.page - 1) * opts.pageSize;
+  const rows = (await sql(`SELECT c."id", c."email", c."name", c."status" AS "contactStatus", b."id" AS "brandId", b."name" AS "brandName", b."domain", b."status" AS "brandStatus",
+      ${paused} AS "paused",
+      (SELECT max(e."step") FROM outreach_emails e WHERE e."contactId"=c."id" AND e."status"<>'FAILED') AS "step",
+      (SELECT max(e."sentAt") FROM outreach_emails e WHERE e."contactId"=c."id" AND e."status"<>'FAILED') AS "lastSentAt"
+    ${from} ORDER BY "lastSentAt" DESC NULLS LAST LIMIT ${opts.pageSize} OFFSET ${off}`, params)).rows;
+  const items = rows.map((r: any) => ({ ...r, nextFollowUpAt: !r.paused && r.contactStatus === "SENT" && r.step < 3 ? new Date(new Date(r.lastSentAt).getTime() + 3 * 86_400_000).toISOString() : null }));
+  return { items, total, page: opts.page, pageSize: opts.pageSize };
 }
