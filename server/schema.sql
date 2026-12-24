@@ -87,3 +87,14 @@ CREATE INDEX IF NOT EXISTS outreach_contacts_founder_idx ON outreach_contacts("f
 ALTER TABLE outreach_contacts ADD COLUMN IF NOT EXISTS "sourceUrl" TEXT;
 -- Guessed (founder@/partnerships@/first.last@) addresses were removed: only published addresses are kept.
 DELETE FROM outreach_contacts WHERE "kind" = 'INFERRED';
+
+-- Do-not-contact list (replied / paused). kind = EMAIL | DOMAIN; value is lower-case.
+CREATE TABLE IF NOT EXISTS outreach_suppressions (
+  "id" TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
+  "kind" TEXT NOT NULL,
+  "value" TEXT NOT NULL,
+  "reason" TEXT NOT NULL DEFAULT 'REPLIED',
+  "note" TEXT,
+  "createdAt" TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE ("kind", "value")
+);

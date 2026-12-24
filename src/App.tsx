@@ -1,3 +1,4 @@
+import { RepliesPage } from './pages/RepliesPage'
 import { Navigate, Outlet, Route, Routes, Link } from 'react-router-dom'
 import { useAuth } from './auth/AuthContext'
 import { AppLayout } from './components/layout/AppLayout'
@@ -34,6 +35,7 @@ export default function App() {
           <Route path="brands" element={<BrandsPage />} />
           <Route path="founders" element={<FoundersPage />} />
           <Route path="sent" element={<SentEmailsPage />} />
+          <Route path="replies" element={<RepliesPage />} />
           <Route path="templates" element={<TemplatesPage />} />
           <Route path="*" element={<NotFound />} />
         </Route>

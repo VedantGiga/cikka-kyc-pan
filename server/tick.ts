@@ -1,5 +1,6 @@
 import { prisma } from "./db.js";
 import { NICHES, enrichPending, getFlags, runSendBatch, type Niche } from "./outreach.service.js";
+import { detectReplies } from "./reply-detector.js";
 import { scrapeNiche } from "./scraper.service.js";
 import { researchPending } from "./research.service.js";
 
@@ -20,6 +21,9 @@ export async function runTick() {
   const started = Date.now();
   const flags = await getFlags();
   const out: Record<string, unknown> = { flags };
+
+  // always first: a reply must pause follow-ups before anything is sent
+  out.replies = await detectReplies(15_000).catch((e) => ({ error: String(e?.message || e) }));
 
   const { day, hour } = istParts();
   if (flags.senderEnabled && !["Sat", "Sun"].includes(day) && hour >= 10 && hour < 18) {
